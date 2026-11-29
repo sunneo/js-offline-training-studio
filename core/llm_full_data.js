@@ -1,0 +1,96 @@
+(function (root, factory) { if (typeof module === 'object' && module.exports) module.exports = factory(); else (root.FaLlmFullData = factory()); })(typeof self !== 'undefined' ? self : this, function () {
+'use strict';
+// 「小型語言模型（全參數訓練）」的共用工作檔（llm_full）：兩條後端（cudaweb、cpu-py）讀同一份。
+//   · 詞元：位元組級（UTF-8 位元組 0–255）＋ BOS=256、EOS=257；cfg.V 至少要 258。
+//   · 資料列：每行一筆 {"messages":[{role,content}…]} 或 {"text":"…"}，攤平成文字後切成長度 T+1 的不重疊窗口；尾端不足以 EOS 補齊。
+//   · 損失遮罩：目前每個位置都計損失（與 JS 的全參數步一致）。只計助理回答的遮罩尚未實作（見 PLAN，列為缺項）。
+// 純函式（不碰檔案系統；寫檔由呼叫端做）。檢查點與初始權重格式與 full_param_train.js／checkpoint_core.js 相同（fa-f32、fa-ckpt）。
+const BOS = 256, EOS = 257;
+
+function utf8Bytes(str) {
+  if (typeof TextEncoder !== 'undefined') return Array.from(new TextEncoder().encode(str));
+  return Array.from(Buffer.from(str, 'utf8'));
+}
+
+// 一筆原始資料 → 攤平文字
+function flattenRow(obj) {
+  if (obj && Array.isArray(obj.messages)) return obj.messages.map((m) => String(m.role || 'user') + ': ' + String(m.content == null ? '' : m.content) + '\n').join('');
+  if (obj && typeof obj.text === 'string') return obj.text;
+  return null;
+}
+
+// 整段 jsonl 文字 → 詞元列（窗口長 T+1）。回傳 { rows, skipped, lines }；skipped＝無法解析或沒有 messages／text 的行數。
+function rowsFromJsonl(jsonlText, T, V) {
+  if (V < 258) throw new Error('llm_full：cfg.V 至少要 258（256 個位元組＋BOS／EOS）');
+  const rows = []; let skipped = 0, lines = 0;
+  String(jsonlText || '').split(/\r?\n/).forEach((ln) => {
+    if (!ln.trim()) return;
+    lines++;
+    let obj = null; try { obj = JSON.parse(ln); } catch (e) { obj = null; }
+    const txt = flattenRow(obj);
+    if (txt == null || !txt.length) { skipped++; return; }
+    const ids = [BOS].concat(utf8Bytes(txt), [EOS]);
+    for (let i = 0; i < ids.length; i += T + 1) {
+      const w = ids.slice(i, i + T + 1);
+      while (w.length < T + 1) w.push(EOS);
+      rows.push(w);
+    }
+  });
+  return { rows, skipped, lines };
+}
+
+// 預先打包好的窗口（P2：預訓練讀取器產生）→ 檢查後原樣回傳。每列必須是長 T+1 的整數陣列，值在 [0, V)。
+function validateRows(rows, T, V) {
+  if (!Array.isArray(rows) || !rows.length) throw new Error('llm_full：rows 必須是非空陣列');
+  rows.forEach((r, i) => {
+    if (!Array.isArray(r) || r.length !== T + 1) throw new Error('llm_full：第 ' + i + ' 列長度應為 ' + (T + 1) + '（實際 ' + (Array.isArray(r) ? r.length : 'non-array') + '）');
+    for (let k = 0; k < r.length; k++) {
+      const x = r[k];
+      if (!Number.isInteger(x) || x < 0 || x >= V) throw new Error('llm_full：第 ' + i + ' 列第 ' + k + ' 個詞元不合法（' + x + '，V=' + V + '）');
+    }
+  });
+  return rows;
+}
+
+// 工作檔的 job.json 內容（不含檔案路徑以外的細節；路徑由 writeJob 填）
+function makeJob(o) {
+  const cfg = Object.assign({ V: 258, d: 32, L: 2, H: 4, kvH: 2, F: 64, T: 12, qkNorm: true }, o.cfg || {});
+  if (cfg.qkNorm !== true) throw new Error('llm_full：目前只支援 qk-norm（與 llm_scratch 的密集區塊一致）');
+  return {
+    cfg, lr: Number(o.lr) || 0.001, wd: o.wd == null ? 0.01 : Number(o.wd), clip: o.clip == null ? 1.0 : Number(o.clip),
+    steps: Number(o.steps) || 1, dtype: o.dtype === 'float64' ? 'float64' : 'float32', seed: o.seed == null ? 1 : o.seed,
+  };
+}
+
+// 資料列的指紋（續訓相容欄位 data_sha256）：對 rows JSON 字串做 sha256（呼叫端注入雜湊函式）
+function dataSha256(rows, sha256Fn) { return sha256Fn(JSON.stringify(rows)); }
+
+
+// 共用初始權重（與後端無關）：mulberry32＋Box–Muller，權重 N(0, 0.02)，norm 增益為 1（與 llm_scratch 的初始化方向一致）。
+// 由 JS 產生一次，寫成 fa-f32 檔（params.f32），cudaweb 與 cpu-py 都讀它，所以兩條路徑從同一組權重開始。
+function rngOf(seed) {
+  let a = seed >>> 0;
+  return function () { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+function makeInit(cfg, seed) {
+  const r = rngOf(seed == null ? 1 : seed);
+  const gauss = () => { let u = 0; while (u === 0) u = r(); const v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+  const n = (k) => Array.from({ length: k }, () => 0.02 * gauss());
+  const ones = (k) => new Array(k).fill(1);
+  const d = cfg.d, hd = d / cfg.H, kd = cfg.kvH * hd;
+  const layers = [];
+  for (let l = 0; l < cfg.L; l++) layers.push({ n1: ones(d), n2: ones(d), Wq: n(d * d), Wk: n(d * kd), Wv: n(d * kd), Wo: n(d * d), qn: ones(hd), kn: ones(hd), Wg: n(d * cfg.F), Wu: n(d * cfg.F), Wd: n(cfg.F * d) });
+  return { emb: n(cfg.V * d), nf: ones(d), layers };
+}
+// 初始權重 → 張量清單（名稱、形狀、Float64 資料），順序與主行程寫入 params_init.f32 的順序一致。
+// 渲染行程用它直接編成二進位檔（不經 JSON 數字陣列），主行程端只負責寫檔。
+function initTensorList(init) {
+  const lst = []; const pushT = (n, a) => lst.push({ name: n, shape: [a.length], data: Float64Array.from(a) });
+  const I = init || {};
+  pushT('emb', I.emb || []); pushT('nf', I.nf || []);
+  (I.layers || []).forEach((Lw, l) => ['n1', 'n2', 'Wq', 'Wk', 'Wv', 'Wo', 'qn', 'kn', 'Wg', 'Wu', 'Wd'].forEach((k) => pushT('L' + l + '.' + k, Lw[k])));
+  return lst;
+}
+
+return { makeInit, initTensorList, BOS, EOS, utf8Bytes, flattenRow, rowsFromJsonl, makeJob, dataSha256, validateRows };
+});

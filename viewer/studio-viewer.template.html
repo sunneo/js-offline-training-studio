@@ -1,0 +1,776 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>離線訓練工作室</title>
+<style>
+:root{--bg:#fff;--fg:#1f2328;--mut:#656d76;--bd:#d0d7de;--ac:#0969da;--sf:#f6f8fa;--ok:#1a7f37;--er:#cf222e;--wn:#9a6700;--hl:#ddf4ff}
+@media (prefers-color-scheme:dark){:root:not([data-theme]){--bg:#0d1117;--fg:#e6edf3;--mut:#8b949e;--bd:#30363d;--ac:#58a6ff;--sf:#161b22;--ok:#3fb950;--er:#f85149;--wn:#d29922;--hl:#0c2d4a}}
+:root[data-theme="dark"]{--bg:#0d1117;--fg:#e6edf3;--mut:#8b949e;--bd:#30363d;--ac:#58a6ff;--sf:#161b22;--ok:#3fb950;--er:#f85149;--wn:#d29922;--hl:#0c2d4a}
+*{box-sizing:border-box}html,body{height:100%}body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.5 -apple-system,"Segoe UI","Noto Sans TC",sans-serif;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:8px;padding:5px 10px;border-bottom:1px solid var(--bd);background:var(--sf);flex-wrap:wrap}
+header b{font-size:14px}.sp{flex:1}
+button,select,input{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--bd);border-radius:5px;padding:2px 8px}
+button{cursor:pointer}button:hover:not(:disabled){border-color:var(--ac)}button:disabled{opacity:.5;cursor:not-allowed}
+button.pri{background:var(--ac);border-color:var(--ac);color:#fff}button.dng{color:var(--er)}
+#main{flex:1;display:flex;min-height:0}#main.stack{flex-direction:column}
+.pane{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.pane.hid{display:none}
+.bar{display:flex;align-items:stretch;border-bottom:1px solid var(--bd);background:var(--sf);flex:none;user-select:none}
+.tabs{display:flex;flex:1;overflow-x:auto;min-width:0}
+.tab{padding:5px 10px;cursor:pointer;border-right:1px solid var(--bd);white-space:nowrap;color:var(--mut)}
+.tab .x{margin-left:6px;opacity:.6}.tab .x:hover{opacity:1;color:#c00}
+.tab.act{background:var(--bg);color:var(--fg);box-shadow:inset 0 -2px 0 var(--ac)}.tab.over{background:var(--hl)}
+.bar button{border:none;border-radius:0;background:none;padding:0 8px}
+.body{flex:1;overflow:auto;padding:10px;min-height:0}
+#split{flex:none;width:6px;background:var(--bd);cursor:col-resize}#main.stack #split{width:auto;height:6px;cursor:row-resize}#split:hover{background:var(--ac)}
+.badge{display:inline-block;padding:0 7px;border-radius:9px;border:1px solid var(--bd);font-size:11px;color:var(--mut);margin-left:4px}
+.badge.ok{color:var(--ok);border-color:var(--ok)}.badge.er{color:var(--er);border-color:var(--er)}.badge.wn{color:var(--wn);border-color:var(--wn)}
+.warn{border:1px solid var(--wn);color:var(--wn);padding:6px 10px;border-radius:6px;margin-bottom:8px}
+.todo{border:1px dashed var(--bd);padding:10px;border-radius:6px;color:var(--mut)}
+.grp{margin:10px 0 4px;font-weight:600}.row{display:flex;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid var(--bd);flex-wrap:wrap}.row .n{flex:1;min-width:120px;word-break:break-all}
+.card{border:1px solid var(--bd);border-radius:6px;padding:8px;margin:8px 0;background:var(--sf)}
+table{border-collapse:collapse;width:100%;font-size:12px}td,th{border:1px solid var(--bd);padding:3px 6px;text-align:left}th{background:var(--sf)}
+pre{background:var(--sf);border:1px solid var(--bd);border-radius:5px;padding:6px;overflow:auto;max-height:200px;margin:4px 0;font-size:12px}
+label{display:block;margin:4px 0 0;color:var(--mut);font-size:12px}input[type=text],select{width:100%}
+#menu{position:fixed;z-index:9;background:var(--bg);border:1px solid var(--bd);border-radius:6px;box-shadow:0 4px 14px #0004;display:none;min-width:130px}
+#menu div{padding:5px 12px;cursor:pointer}#menu div:hover{background:var(--hl)}
+canvas{width:100%;height:60px;border:1px solid var(--bd);border-radius:4px;background:var(--sf)}
+</style></head><body>
+__SHIM__
+<header><b>🏭 離線訓練工作室</b><span class="badge" id="mode">載入中…</span><span class="sp"></span>
+<button id="bReset" title="把分頁位置、分隔線、最大化都還原成預設">還原版面</button></header>
+<div id="main"><div class="pane" id="pL"></div><div id="split" title="拖曳調整寬度；雙擊還原"></div><div class="pane" id="pR"></div></div>
+<div id="menu"></div>
+<script>__LAYOUT__</script>
+<script>__LORA_MANAGE__</script>
+<script>__PIPELINE_VIEW__</script>
+<script>
+(function(){
+var CFG=__CFG__;function applyTheme(t){if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)}applyTheme(CFG.theme);window.addEventListener('message',function(e){var d=e.data;if(d&&d.__fa_theme)applyTheme(d.__fa_theme);if(d&&d.__fa_modeltypes){MTYPES=d.__fa_modeltypes.list||[];GUARDS=d.__fa_modeltypes.guards||{};MT_MISSING=!!d.__fa_modeltypes.missing;if(typeof refresh==='function')refresh('train')}});
+var STZH={running:'訓練中',paused:'已暫停',finishing:'收尾中',finished:'已完成',error:'出錯',stopped:'已停止',idle:'待命'};var BASE='http://mock.local',Lay=FaStudioLayout,$=function(s){return document.querySelector(s)};
+var L=Lay.defaults(),INFO={},TITLE={};Lay.TABS.forEach(function(t){TITLE[t.id]=t.icon+' '+t.title});
+function h(tag,a,kids){var e=document.createElement(tag);if(a)for(var k in a){if(k==='text')e.textContent=a[k];else if(k.slice(0,2)==='on')e.addEventListener(k.slice(2),a[k]);else if(a[k]!==false&&a[k]!=null)e.setAttribute(k,a[k]===true?'':a[k])}
+ (kids||[]).forEach(function(c){if(c!=null)e.appendChild(typeof c==='string'?document.createTextNode(c):c)});return e}
+async function api(m,p,b){var r=await fetch(BASE+p,{method:m,headers:{'content-type':'application/json'},body:b?JSON.stringify(b):undefined});var j=await r.json();if(!r.ok&&j&&j.ok===undefined)j.ok=false;return j}
+function fmtB(n){return n>1048576?(n/1048576).toFixed(1)+' MB':n>1024?(n/1024).toFixed(1)+' KB':n+' B'}
+function reason(t){return h('div',{'class':'todo',text:t})}
+// ===== 版面 =====
+var saveT;function save(){clearTimeout(saveT);saveT=setTimeout(function(){api('POST','/api/prefs',{layout:L}).catch(function(){})},250)}
+function setL(n){L=Lay.normalize(n);save();render()}
+function applySize(){var main=$('#main'),stack=Lay.orientation(main.clientWidth)==='stack';main.classList.toggle('stack',stack);var a=$('#pL'),b=$('#pR'),sp=$('#split');
+ var maxed=L.max;a.classList.toggle('hid',maxed==='right');b.classList.toggle('hid',maxed==='left');sp.style.display=maxed?'none':'';
+ var p=(L.split*100)+'%';if(maxed){a.style.flex=b.style.flex='1 1 0'}else{a.style.flex='0 0 calc('+p+' - 3px)';b.style.flex='1 1 0'}}
+function menu(x,y,items){var m=$('#menu');m.textContent='';items.forEach(function(it){m.appendChild(h('div',{text:it[0],onclick:function(){m.style.display='none';it[1]()}}))});m.style.left=Math.min(x,innerWidth-150)+'px';m.style.top=Math.min(y,innerHeight-30*items.length-8)+'px';m.style.display='block'}
+document.addEventListener('click',function(){$('#menu').style.display='none'});
+var dragId=null;
+// 詳情／瀏覽資料：開在「資產清單的另一側」的可關閉分頁（不佔資產清單的版面）；暫時的，不存進版面偏好
+var DT=[],dtAct=null;
+function detSide(){return L.panes.left.indexOf('assets')>=0?'right':'left'}
+function openDetail(kind,name){var id=kind+'/'+name;if(!DT.some(function(d){return d.id===id}))DT.push({id:id,kind:kind,name:name,hist:[{t:'asset'}],i:0});dtAct=id;if(L.max&&L.max!==detSide())L=Lay.toggleMax(L,L.max);render([detSide()])}
+// 每個詳情分頁有自己的瀏覽歷史（上一頁／下一頁）：資產詳情 → 點檔案 → 檔案內容；上一頁回到詳情
+// 統一規則（使用者 2026-11-12：「左邊需要展開的，都統一開在右邊」）：會在左邊清單底下展開的內容（資料集預覽／逐筆編輯、語料塊預覽、家族題目預覽、評量結果…）一律開成右邊的可關閉分頁，
+// 跟資產詳情同一套（關閉、右鍵選單、上一頁／下一頁、不會讓左邊捲回開頭）。render(body) 負責把內容畫進分頁；同一個 id 再點一次＝切到已開的那一頁並重畫。
+function outPane(id,title,icon,el){var out=el||h('div');var busy=false;new MutationObserver(function(){if(busy||!out.firstChild)return;busy=true;try{openView(id,title,function(b){b.textContent='';b.appendChild(out);out.style.display=''},icon)}finally{busy=false}}).observe(out,{childList:true});return out}
+function openView(id,title,render,icon){var d=DT.filter(function(x){return x.id===id})[0];if(!d){d={id:id,kind:'view',name:title,icon:icon||'📄',hist:[{t:'custom',fn:render}],i:0};DT.push(d)}else{d.name=title;d.hist=d.hist.slice(0,d.i+1);d.hist[d.i]={t:'custom',fn:render}}dtAct=id;if(L.max&&L.max!==detSide())L=Lay.toggleMax(L,L.max);render([detSide()])}
+function pushView(d,v){d.hist=d.hist.slice(0,d.i+1);d.hist.push(v);d.i=d.hist.length-1;render([detSide()])}
+function navDetail(d,dir){var n=d.i+dir;if(n<0||n>=d.hist.length)return;d.i=n;render([detSide()])}
+async function renderDetail(d,body){var v=d.hist[d.i]||{t:'asset'};
+ var bk=h('button',{text:'◀ 上一頁',title:'上一頁（Alt+←）',disabled:d.i<=0,onclick:function(){navDetail(d,-1)}}),fw=h('button',{text:'下一頁 ▶',title:'下一頁（Alt+→）',disabled:d.i>=d.hist.length-1,onclick:function(){navDetail(d,1)}});
+ body.appendChild(h('div',{'class':'row'},[bk,fw,h('span',{style:'color:var(--mut);font-size:12px',text:(d.kind==='view'?d.name:d.kind+'/'+d.name)+(v.t==='file'?' › '+v.path:'')+'（第 '+(d.i+1)+'／'+d.hist.length+' 步）'})]));
+ if(v.t==='custom'){await v.fn(body);return}
+ if(v.t==='file'){var x=await api('GET','/api/asset-file?kind='+encodeURIComponent(d.kind)+'&name='+encodeURIComponent(d.name)+'&path='+encodeURIComponent(v.path));
+  body.appendChild(h('pre',{text:x.ok===false?x.error:x.text+(x.truncated?'\n…（只顯示前 6000 字元，共 '+x.bytes+' 位元組）':'')}));return}
+ await detail(d.kind,d.name,body,d)}
+document.addEventListener('keydown',function(e){if(!e.altKey||!dtAct)return;var d=DT.filter(function(x){return x.id===dtAct})[0];if(!d)return;if(e.key==='ArrowLeft'){e.preventDefault();navDetail(d,-1)}else if(e.key==='ArrowRight'){e.preventDefault();navDetail(d,1)}});
+function dtMenu(x,y,d){var idx=DT.indexOf(d);menu(x,y,[
+ ['關閉 Close',function(){closeDetail(d.id)}],
+ ['關閉全部 Close All',function(){closeDetailMany(function(){return false})}],
+ ['關閉其他 Close Others',function(){closeDetailMany(function(o){return o===d})}],
+ ['關閉左側 Close Left',function(){closeDetailMany(function(o){return DT.indexOf(o)>=idx})}],
+ ['關閉右側 Close Right',function(){closeDetailMany(function(o){return DT.indexOf(o)<=idx})}],
+ ['複製名稱（'+d.kind+'/'+d.name+'）',function(){try{navigator.clipboard.writeText(d.kind+'/'+d.name)}catch(_){}}]])}
+function closeDetail(id){DT=DT.filter(function(d){return d.id!==id});if(dtAct===id)dtAct=DT.length?DT[DT.length-1].id:null;render([detSide()])}
+function closeDetailMany(keep){DT=DT.filter(function(d){return keep(d)});if(!DT.some(function(d){return d.id===dtAct}))dtAct=DT.length?DT[DT.length-1].id:null;render([detSide()])}
+function paneEl(side){
+ var el=side==='left'?$('#pL'):$('#pR'),tabs=h('div',{'class':'tabs'});
+ L.panes[side].forEach(function(id){var t=h('div',{'class':'tab'+(L.active[side]===id&&!(side===detSide()&&dtAct)?' act':''),draggable:'true',text:TITLE[id],title:'拖到另一側的分頁列可搬移；右鍵有更多選項'});
+  t.addEventListener('click',function(){dtAct=null;setL(Lay.activate(L,id))});
+  t.addEventListener('dragstart',function(e){dragId=id;try{e.dataTransfer.setData('text/plain',id)}catch(_){}});
+  t.addEventListener('contextmenu',function(e){e.preventDefault();var o=side==='left'?'right':'left';menu(e.clientX,e.clientY,[['移到'+(o==='left'?'左':'右')+'區',function(){mv(id,o)}],['關閉',function(){var r=Lay.closeTab(L,id);if(r.ok)setL(r.layout);else alert(r.error)}]])});
+  tabs.appendChild(t)});
+ if(side===detSide())DT.forEach(function(d){var t=h('div',{'class':'tab'+(dtAct===d.id?' act':''),title:d.kind+'/'+d.name+'（可關閉的詳情分頁）'},[h('span',{text:(d.icon||'📄')+' '+d.name}),h('span',{'class':'x',text:'✕',title:'關閉這個分頁',onclick:function(e){e.stopPropagation();closeDetail(d.id)}})]);t.addEventListener('click',function(){dtAct=d.id;render([detSide()])});t.addEventListener('contextmenu',function(e){e.preventDefault();dtMenu(e.clientX,e.clientY,d)});tabs.appendChild(t)});
+ var plus=h('button',{text:'＋',title:'開啟已關閉的分頁',onclick:function(e){e.stopPropagation();var cl=L.closed;var r=e.currentTarget.getBoundingClientRect();menu(r.left,r.bottom,cl.length?cl.map(function(id){return[TITLE[id],function(){var r2=Lay.openTab(L,id,side);if(r2.ok)setL(r2.layout)}]}):[['（沒有已關閉的分頁）',function(){}]])}});
+ var mx=h('button',{text:L.max===side?'🗗':'🗖',title:L.max===side?'還原':'最大化這一區（雙擊分頁列空白處同效）',onclick:function(){setL(Lay.toggleMax(L,side))}});
+ var bar=h('div',{'class':'bar'},[tabs,plus,mx]);
+ bar.addEventListener('dblclick',function(e){if(e.target===bar||e.target===tabs)setL(Lay.toggleMax(L,side))});
+ bar.addEventListener('dragover',function(e){if(dragId){e.preventDefault();bar.classList.add('over')}});bar.addEventListener('dragleave',function(){bar.classList.remove('over')});
+ bar.addEventListener('drop',function(e){e.preventDefault();bar.classList.remove('over');if(dragId){mv(dragId,side);dragId=null}});
+ var body=h('div',{'class':'body'});el.textContent='';el.appendChild(bar);el.appendChild(body);return body}
+function mv(id,side){var r=Lay.moveTab(L,id,side);if(r.ok)setL(r.layout);else alert(r.error)}
+var cur={left:null,right:null};
+// 只重畫需要的那一側，並保留捲動位置：以前每開一個詳情分頁，兩側都重畫，左邊的清單就跳回開頭
+function render(sides){applySize();(sides||['left','right']).forEach(function(s){var el=s==='left'?$('#pL'):$('#pR'),oldB=el.querySelector('.body'),keep=oldB&&oldB.scrollTop||0,wasCur=cur[s];var body=paneEl(s),id=L.active[s],pr=null;
+  if(s===detSide()&&dtAct){var d=DT.filter(function(x){return x.id===dtAct})[0];if(d){cur[s]='detail:'+d.id;pr=renderDetail(d,body)}else dtAct=null}
+  if(!pr){cur[s]=id;if(id)pr=show(id,body)}
+  var back=function(){if(cur[s]===wasCur&&keep)body.scrollTop=keep};back();Promise.resolve(pr).then(back,back);setTimeout(back,150)})}
+$('#bReset').onclick=async function(){var r=await api('POST','/api/prefs',{reset:true});L=Lay.normalize(r.layout);render()};
+(function(){var sp=$('#split'),down=false;sp.addEventListener('pointerdown',function(e){down=true;sp.setPointerCapture(e.pointerId)});
+ sp.addEventListener('pointermove',function(e){if(!down)return;var m=$('#main').getBoundingClientRect(),stack=$('#main').classList.contains('stack');L=Lay.setSplit(L,stack?Lay.ratioFromPointer(e.clientY,m.top,m.height):Lay.ratioFromPointer(e.clientX,m.left,m.width));applySize()});
+ sp.addEventListener('pointerup',function(){if(down){down=false;save()}});sp.addEventListener('dblclick',function(){L=Lay.resetSplit(L);save();applySize()});
+ window.addEventListener('resize',applySize)})();
+// ===== 分頁內容 =====
+var T={};
+function show(id,body){body.textContent='';var t0=Date.now(),fn=T[id]||function(b){b.appendChild(reason('尚未實作'))},p;
+ try{p=fn(body)}catch(e){p=Promise.reject(e)}
+ return Promise.resolve(p).catch(function(e){body.appendChild(reason('「'+id+'」分頁出錯：'+((e&&e.message)||e)+'（耗時 '+(Date.now()-t0)+' 毫秒）'))})}
+function refresh(id){['left','right'].forEach(function(s){if(cur[s]===id){var b=(s==='left'?$('#pL'):$('#pR')).querySelector('.body');if(b)show(id,b)}})}
+T.assets=async function(body){
+ var r=await api('GET','/api/assets');if(r.ok===false){body.appendChild(reason('讀取資產失敗：'+r.error));return}
+ if(r.storage&&!r.storage.ok)body.appendChild(h('div',{'class':'warn',text:'⚠️ '+r.storage.message}));
+ var tb=h('div',{'class':'row'},[h('button',{'class':'pri',text:'匯入 .fatrain…',onclick:doImport}),h('button',{text:'把目前的離線訓練器存成資產',onclick:async function(){var n=prompt('資產名稱','trainer-'+new Date().toISOString().slice(0,10));if(!n)return;var x=await api('POST','/api/trainer/snapshot',{name:n});if(x.ok===false)alert(x.error);refresh('assets')}}),h('button',{text:'重新整理',onclick:function(){refresh('assets')}})]);body.appendChild(tb);
+ var imp=h('div',{id:'impBox'});body.appendChild(imp);
+ var ORG={builtin:'內建',mine:'我的',imported:'匯入'};
+ /* 計數鍵的中文名（使用者看得懂；沒有列出的鍵照原樣顯示） */
+ var ZHK={tasks:'題目',units:'單元',models:'模型',self:'自我檢查',weights:'權重',trained:'已訓練',records:'紀錄',rows:'列',positives:'正例',negatives:'負例',groups:'組',lessons:'課',algos:'演算法',verified_tasks:'已驗證題',packs:'領域包',paradigms:'範式',skeletons:'骨架',seeds:'種子題',train:'訓練題',holdout:'留出題',ops:'操作',synthesizers:'合成器'};
+ var tot={builtin:0,mine:0,imported:0};r.groups.forEach(function(g){var c=g.counts||{};tot.builtin+=c.builtin||0;tot.mine+=c.mine||0;tot.imported+=c.imported||0});
+ body.appendChild(h('div',{'class':'card'},[h('b',{text:'全部：內建 '+tot.builtin+'／我的 '+tot.mine+'／匯入 '+tot.imported}),h('div',{style:'color:var(--mut);font-size:12px',text:'「內建」是程式本身已經做好的內容（唯讀，不能刪；可瀏覽資料集、可匯出成 .fatrain）。「我的」是你自己訓練或存下的；「匯入」是從 .fatrain 匯入的。數字每個種類各自列在下面。'})]));
+ r.groups.forEach(function(g){var gc=g.counts||{builtin:0,mine:0,imported:0};body.appendChild(h('div',{'class':'grp',text:g.label+'（'+g.kind+'）　內建 '+(gc.builtin||0)+'／我的 '+(gc.mine||0)+'／匯入 '+(gc.imported||0)}));
+  if(g.kind==='uml')body.appendChild(h('div',{'class':'row',style:'color:var(--mut)',text:'UML 的詞彙表、模板與決策表寫在程式裡，不是使用者可訓練的資料：這裡只能唯讀檢視，要改請改原始碼。'}));
+  if(!g.items.length)body.appendChild(h('div',{'class':'row',style:'color:var(--mut)',text:g.kind==='lora'?'還沒有 LoRA 資產。訓練完成後會出現在這裡，也可以到「LoRA 登錄」分頁查看與載入。':(g.kind==='trainer'?'還沒有。按上面「把目前的離線訓練器存成資產」':'還沒有。到「訓練」分頁選「'+g.label+'」就會產生。')}));
+  g.items.forEach(function(it){var c=it.counts?Object.keys(it.counts).map(function(k){return (ZHK[k]||k)+' '+it.counts[k]}).join('、'):'';
+   if(it.origin==='builtin'&&it.summary){body.appendChild(h('div',{'class':'row'},[h('span',{'class':'n',text:it.name}),h('span',{'class':'badge ok',text:'內建（唯讀）'}),h('span',{'class':'badge',text:it.unavailable?'不可用':(c||'—')}),h('span',{style:'font-size:12px',text:(it.version?'版本 '+it.version+'；':'')+it.summary}),
+    h('details',{style:'color:var(--mut);font-size:12px;width:100%'},[h('summary',{text:'技術細節（給開發者看的來源檔案）'}),h('div',{text:'來源：'+(it.source_files||[]).join('；')})]),
+    h('button',{text:'詳情／瀏覽資料',onclick:function(){openDetail(it.kind,it.name)}}),it.unavailable?null:h('button',{text:'匯出',onclick:async function(){var x=await api('POST','/api/export',{kind:it.kind,name:it.name});if(x.ok===false)alert(x.error)}})]));return}
+   body.appendChild(h('div',{'class':'row'},[h('span',{'class':'n',text:it.name}),h('span',{'class':'badge '+(it.origin==='builtin'?'ok':''),text:ORG[it.origin]}),h('span',{'class':'badge',text:c||'—'}),
+    h('button',{text:'詳情',onclick:function(){openDetail(it.kind,it.name)}}),h('button',{text:'匯出',onclick:async function(){var x=await api('POST','/api/export',{kind:it.kind,name:it.name});if(x.ok===false)alert(x.error)}}),
+    it.kind==='trainer'?h('button',{text:'套用到離線訓練器',onclick:function(){applyTrainer(it.name)}}):null,
+    h('button',{'class':'dng',text:'刪除',onclick:async function(){if(!confirm('刪除 '+it.kind+'/'+it.name+'？這會刪掉記憶體與資料夾裡的檔案，無法復原。'))return;var x=await api('POST','/api/asset/delete',{kind:it.kind,name:it.name,confirmed:true});if(x.ok===false)alert(x.error);refresh('assets')}})]))})})};
+async function detail(kind,name,body,dt){var r=await api('GET','/api/asset?kind='+encodeURIComponent(kind)+'&name='+encodeURIComponent(name));var box=h('div',{'class':'card'});
+ if(r.ok===false){box.appendChild(reason(r.error))}else{box.appendChild(h('div',{},[h('b',{text:kind+'/'+name}),h('span',{'class':'badge '+(r.verify.ok?'ok':'er'),text:r.verify.ok?'雜湊核對通過':'雜湊核對失敗：'+r.verify.message})]));
+  box.appendChild(h('pre',{text:JSON.stringify(Object.assign({},r.manifest,{sha256:undefined}),null,1)}));if(r.readonly)box.appendChild(h('div',{'class':'warn',text:'內建資產：唯讀，內容來自程式本身（來源檔案見 manifest.extra.builtin）。'}));
+  box.appendChild(h('div',{text:'檔案（點檔名瀏覽前 6000 字元）：'}));var pv=h('pre',{style:'display:none'});
+  r.files.forEach(function(f){box.appendChild(h('button',{text:f.path+'（'+fmtB(f.bytes)+'）',onclick:async function(){if(dt){pushView(dt,{t:'file',path:f.path});return}var x=await api('GET','/api/asset-file?kind='+encodeURIComponent(kind)+'&name='+encodeURIComponent(name)+'&path='+encodeURIComponent(f.path));pv.style.display='block';pv.textContent=x.ok===false?x.error:x.text+(x.truncated?'\n…（只顯示前 6000 字元，共 '+x.bytes+' 位元組）':'')}}));box.appendChild(h('button',{text:'下載 '+f.path,onclick:async function(){var x=await api('POST','/api/asset/download',{kind:kind,name:name,path:f.path});if(x.ok===false)alert(x.error)}}))});box.appendChild(pv)}
+ box.appendChild(h('button',{text:'關閉這個分頁',onclick:function(){closeDetail(kind+'/'+name)}}));body.insertBefore(box,dt?null:(body.children[2]||null))}
+async function applyTrainer(name){var d=await api('POST','/api/trainer/apply',{name:name});if(d.ok===false){alert(d.error);return}
+ if(!confirm('把 trainer/'+name+' 合併進目前的離線訓練器？\n預覽結果：'+JSON.stringify(d.result).slice(0,300)))return;var x=await api('POST','/api/trainer/apply',{name:name,confirmed:true});alert(x.ok===false?x.error:'已套用：'+JSON.stringify(x.result).slice(0,300))}
+// 匯入 LoRA 的說明：會不會被拒、可載但要注意的事、卡片揭露、與同名現有資產的版本差異（都是伺服器算出來的，這裡只顯示）
+function loraReportEl(x){
+ if(!x)return null;
+ var LM=FaStudioLoraManage,kids=[h('b',{text:'LoRA 相容性說明'})];
+ if(!x.ok)kids.push(h('div',{'class':'err',text:'會被拒絕載入：'+(x.error||x.level)}));
+ else if(x.level==='warn')kids.push(h('div',{'class':'warn',text:'可以載入，但注意：'+((x.compat&&x.compat.warnings)||[]).join('；')}));
+ else kids.push(h('div',{text:'相容：基底、槽寬、提示格式版本都對，可以載入。'}));
+ if(x.ok&&x.compat&&x.compat.warnings&&x.compat.warnings.length&&x.level!=='warn')kids.push(h('div',{'class':'warn',text:x.compat.warnings.join('；')}));
+ var dis=x.summary?LM.disclosuresOf(x.summary.limits):[];
+ if(dis.length)kids.push(h('div',{'class':'warn',text:'卡片揭露（'+dis.length+' 項）：'+dis.join('；')}));
+ if(x.versionDiff){var d=h('div',{});d.innerHTML=LM.renderCompareHTML(x.versionDiff);kids.push(d)}
+ else if(x.summary)kids.push(h('div',{style:'color:var(--mut);font-size:12px',text:'沒有同名的現有 LoRA，沒有版本差異可比。'}));
+ return h('div',{'class':'card'},kids);
+}
+async function doImport(){var r=await api('POST','/api/import/pick');var box=$('#impBox');if(!box)return;box.textContent='';if(r.cancelled)return;
+ if(r.ok===false){box.appendChild(h('div',{'class':'warn',text:'匯入被拒：'+r.error+(r.suggest==='fork'?'（可改用「另存新名稱」）':'')}));return}
+ var s=r.summary,mode=h('select',{},[h('option',{value:'auto',text:r.plan.action==='merge'?'合併進現有資產':'新增'}),h('option',{value:'replace',text:'整個取代現有'}),h('option',{value:'fork',text:'另存新名稱（fork）'})]),fn=h('input',{type:'text',placeholder:'fork 名稱',value:s.name+'-fork'});
+ box.appendChild(h('div',{'class':'card'},[h('div',{},[h('b',{text:'先看內容再確認：'+r.file})]),h('div',{text:s.kind+'/'+s.name+'　'+s.files+' 個檔案　'+fmtB(s.bytes)+'　基底：'+(s.base||'—')+'　建立：'+(s.created||'—')}),
+  r.existing?h('div',{'class':'warn',text:'已有同名資產（'+JSON.stringify(r.existing.counts||{})+'），預設會合併'}):h('div',{text:'沒有同名資產，會新增。'}),
+  (r.warnings||[]).length?h('div',{'class':'warn',text:r.warnings.join('；')}):null,loraReportEl(r.loraReport),h('label',{text:'處理方式'}),mode,fn,
+  h('div',{'class':'row'},[h('button',{'class':'pri',text:'確認匯入',onclick:async function(){var x=await api('POST','/api/import/confirm',{pendingId:r.pendingId,mode:mode.value,forkName:fn.value});if(x.ok===false){alert(x.error+(x.suggest==='fork'?'\n請改選「另存新名稱」':''));return}if(x.dataMayBeLost)alert('注意：資料目前只存在記憶體（沒有授權資料夾），瀏覽器資料被清掉會遺失。請另外匯出備份。');refresh('assets')}}),h('button',{text:'取消',onclick:function(){api('POST','/api/import/cancel');box.textContent=''}})])]))}
+T.datasets=async function(body){var r=await api('GET','/api/datasets');body.appendChild(h('div',{'class':'todo',text:'資料集：瀏覽資產裡 data/ 的檔案（包含「資料匯入」存下來的 corpus／requests／train.jsonl）。.jsonl 與 .json 可以逐筆修改、刪除、新增，寫回資產時重算雜湊；內建資產唯讀。預覽與逐筆編輯都開在右邊的分頁。'}));
+ if(r.note)body.appendChild(h('div',{'class':'row',text:r.note}));
+ (r.files||[]).forEach(function(f){var key=f.kind+'/'+f.name+'/'+f.path;body.appendChild(h('div',{'class':'row'},[h('span',{'class':'n',text:f.kind+'/'+f.name+' › '+f.path}),h('span',{'class':'badge',text:fmtB(f.bytes)}),
+  h('button',{text:'預覽',onclick:function(){openView('prev:'+key,f.name+' › '+f.path,async function(b){var x=await api('GET','/api/asset-file?kind='+f.kind+'&name='+encodeURIComponent(f.name)+'&path='+encodeURIComponent(f.path));b.appendChild(h('pre',{text:x.ok===false?x.error:x.text+(x.truncated?'\n…（只顯示前 6000 位元組）':'')}))},'👁')}}),
+  h('button',{text:'逐筆編輯',onclick:function(){openView('rows:'+key,f.name+' › '+f.path+'（逐筆）',async function(b){var box=h('div',{});b.appendChild(box);await dsOpen(f,box,0)},'📊')}})]))})};
+// 逐筆編輯：每頁 50 筆；editIndex 那一列展開成編輯器；寫回後整頁重讀（資料以伺服器為準）
+function dsQ(f,offset){return '/api/dataset/rows?kind='+encodeURIComponent(f.kind)+'&name='+encodeURIComponent(f.name)+'&path='+encodeURIComponent(f.path)+'&offset='+offset+'&limit=50'}
+async function dsOpen(f,box,offset,editIndex){box.textContent='';var x=await api('GET',dsQ(f,offset));if(x.ok===false){box.appendChild(reason(x.error));return}
+ box.appendChild(h('div',{'class':'row',text:f.kind+'/'+f.name+' › '+f.path+(x.items?'：共 '+x.total+' 筆':'')}));
+ if(x.reason)box.appendChild(reason(x.reason));if(!x.items)return;
+ if(x.evalStale)box.appendChild(h('div',{'class':'warn',text:'這個資產有評量結果；改了資料之後那些結果不再對應這份資料，請重新評量。'}));
+ x.items.forEach(function(it){
+  if(x.editable&&editIndex===it.index){var ta=h('textarea',{rows:'6',style:'width:100%;font-family:monospace'});ta.value=JSON.stringify(it.row,null,2);var msg=h('div',{'class':'todo'});
+   box.appendChild(h('div',{'class':'row',text:'#'+it.index+' 修改中'}));box.appendChild(ta);box.appendChild(msg);
+   box.appendChild(h('div',{'class':'row'},[h('button',{text:'儲存',onclick:async function(){var v;try{v=JSON.parse(ta.value)}catch(e){msg.textContent='JSON 解析失敗：'+e.message;return}var d=await api('POST','/api/dataset/edit',{kind:f.kind,name:f.name,path:f.path,op:'update',index:it.index,row:v});if(d.ok===false){msg.textContent=d.error;return}dsOpen(f,box,x.offset)}}),h('button',{text:'取消',onclick:function(){dsOpen(f,box,x.offset)}})]));
+   return}
+  var row=h('div',{'class':'row'},[h('span',{'class':'n',text:'#'+it.index+'  '+it.preview})]);
+  if(x.editable){row.appendChild(h('button',{text:'改',onclick:function(){dsOpen(f,box,x.offset,it.index)}}));
+   row.appendChild(h('button',{text:'刪',onclick:async function(){if(!confirm('刪除第 '+it.index+' 筆？寫回資產後不能復原。'))return;var d=await api('POST','/api/dataset/edit',{kind:f.kind,name:f.name,path:f.path,op:'delete',index:it.index,confirmed:true});if(d.ok===false){alert(d.error);return}dsOpen(f,box,x.offset)}}))}
+  box.appendChild(row)});
+ var nav=h('div',{'class':'row'});if(x.offset>0)nav.appendChild(h('button',{text:'上一頁',onclick:function(){dsOpen(f,box,Math.max(0,x.offset-50))}}));
+ if(x.offset+x.items.length<x.total)nav.appendChild(h('button',{text:'下一頁',onclick:function(){dsOpen(f,box,x.offset+50)}}));box.appendChild(nav);
+ if(x.editable){var ta2=h('textarea',{rows:'4',style:'width:100%;font-family:monospace'});ta2.value='{}';var msg2=h('div',{'class':'todo'});
+  box.appendChild(h('div',{'class':'row',text:'新增一筆（JSON 物件，接在尾端）'}));box.appendChild(ta2);box.appendChild(msg2);
+  box.appendChild(h('div',{'class':'row'},[h('button',{text:'新增在尾端',onclick:async function(){var v;try{v=JSON.parse(ta2.value)}catch(e){msg2.textContent='JSON 解析失敗：'+e.message;return}var d=await api('POST','/api/dataset/edit',{kind:f.kind,name:f.name,path:f.path,op:'add',row:v});if(d.ok===false){msg2.textContent=d.error;return}dsOpen(f,box,d.total>0?Math.floor((d.total-1)/50)*50:0)}})]))}
+}
+/* ===== 模型評測：選一顆 LoRA（來自 LoRA 登錄）或完整模型，與基底在同一批留出題上並排（§30）。留出題只給通過率，不顯示題目與答案 ===== */
+function modelEvalPanel(r){
+ var box=h('div',{'class':'card'});box.appendChild(h('b',{text:'模型評測：與基底並排比較'}));
+ box.appendChild(h('div',{style:'color:var(--mut);font-size:12px',text:'選一顆 LoRA（來自「LoRA 登錄」）或完整模型，跑留出題，與基底並排比較。留出題只給通過率，不顯示題目與答案。'}));
+ var eg=(r&&r.evalGroups)||[];if(eg.length){box.appendChild(h('div',{style:'font-size:12px;margin-top:6px;color:var(--mut)',text:'評測組（留出題，每組 '+eg[0].n+' 題，程式生成）：'}));eg.forEach(function(g){box.appendChild(h('div',{style:'font-size:12px',text:'• '+g.group+'：'+g.source+(g.available?'':'（'+g.unavailable+'）')}))})}
+ var sel=h('select',{style:'width:100%'});sel.appendChild(h('option',{value:'',text:'（選一個模型）'}));
+ api('GET','/api/lora').then(function(x){if(x.ok===false)return;(x.entries||[]).forEach(function(e){sel.appendChild(h('option',{value:'lora|'+e.id,text:'LoRA：'+(e.name||e.id)+(e.gate&&!e.gate.ok?'（未通過把關）':'')}))})});
+ sel.appendChild(h('option',{value:'full|full',text:'完整模型（合併匯出）：待 fp32 轉 ONNX 補上'}));
+ var go=h('button',{'class':'pri',text:'跑留出題（與基底並排）'}),res=h('div',{style:'margin-top:8px'});
+ box.appendChild(h('div',{'class':'row'},[sel,go]));box.appendChild(res);
+ go.onclick=async function(){var v=sel.value.split('|');if(!v[1]){res.textContent='';res.appendChild(reason('先選一個模型。'));return}
+  res.textContent='評測中…（對照基底，會比較耗時）';var x=await api('POST','/api/eval/model',{target:{kind:v[0],id:v[1]}});res.textContent='';
+  if(x.ok===false){res.appendChild(reason(x.error));return}
+  var c=x.compare;var ok=c.gate.ok;
+  res.appendChild(h('div',{'class':ok?'todo':'warn',text:(ok?'✅ 通過把關：':'⛔ 未通過把關：')+c.gate.reason}));
+  var fm=c.format;res.appendChild(h('div',{style:'font-size:12px;margin-top:4px',text:'格式率：基底 '+(fm.base?fm.base.pass+'／'+fm.base.n:'—')+'　模型 '+(fm.cand?fm.cand.pass+'／'+fm.cand.n:'—')}));
+  var ac=c.accuracy;res.appendChild(h('div',{style:'font-size:12px',text:'答對率（所有有跑的組合計）：基底 '+(ac.base?(ac.base.rate*100).toFixed(1)+'%':'—')+'　模型 '+(ac.cand?(ac.cand.rate*100).toFixed(1)+'%':'—')}));
+  var lt=c.latency;res.appendChild(h('div',{style:'font-size:12px',text:'延遲（中位數）：基底 '+(lt.base.medianMs==null?'—':lt.base.medianMs+' 毫秒')+'　模型 '+(lt.cand.medianMs==null?'—':lt.cand.medianMs+' 毫秒')}));
+  c.rows.forEach(function(g){var col=g.status==='退步'?'var(--er)':(g.status==='進步'?'var(--ok)':'var(--mut)');
+   res.appendChild(h('div',{'class':'row',style:'border-left:4px solid '+col+';padding-left:6px'},[h('span',{'class':'n',text:g.group}),g.heldout?h('span',{'class':'badge',text:'留出'}):null,h('span',{style:'color:'+col,text:(g.base==null?'—':(g.base*100).toFixed(1)+'%')+' → '+(g.cand==null?'—':(g.cand*100).toFixed(1)+'%')+(g.delta==null?'':'（'+(g.delta>=0?'+':'')+(g.delta*100).toFixed(1)+'）')+'　'+g.status+'　題數 '+g.n})]))});
+  if(c.regressed.length)res.appendChild(h('div',{'class':'warn',text:'退步名單：'+c.regressed.map(function(g){return g.group+'（'+(g.delta*100).toFixed(1)+' 個百分點）'}).join('、')}));
+  c.notes.forEach(function(t){res.appendChild(h('div',{style:'color:var(--mut);font-size:12px',text:t}))});
+ };
+ return box}
+T.eval=async function(body){var r=await api('GET','/api/eval');if(r.ok===false){body.appendChild(reason('讀取評量失敗：'+r.error));return}
+ var ksel=h('select',{},r.kinds.map(function(k){return h('option',{value:k.kind,text:k.label+'（'+k.kind+'）'})})),fa=h('input',{type:'text',placeholder:'題目資產（選填，例 matrix/mytasks；讀它的 data/tasks.jsonl）',style:'width:260px'}),sb=h('input',{type:'checkbox'}),out=outPane('v:eval','評量結果','📊');
+ var gd=h('input',{type:'number',min:'0',max:'1',step:'0.05',value:String(r.gate.default),style:'width:70px'});
+ body.appendChild(h('div',{'class':'card'},[h('b',{text:'分組評量'}),h('div',{style:'color:var(--mut);font-size:12px',text:'每一組都列；退步（比基準低超過 0.02）標紅；低於上線門檻標橘。留出（heldout）組只給通過率。沒跑成的組寫具體原因與解除條件，不算通過也不算退步。'}),
+  h('div',{'class':'row'},[ksel,fa,h('label',{},[sb,h('span',{text:' 存成新基準'})]),h('button',{'class':'pri',text:'跑評量',onclick:run})]),
+  h('div',{'class':'row'},[h('span',{text:'上線門檻（預設）'}),gd,h('button',{text:'儲存門檻',onclick:async function(){var x=await api('POST','/api/eval/gate',{default:Number(gd.value),groups:r.gate.groups||{}});if(x.ok===false)alert(x.error);else refresh('eval')}})])]));
+ function draw(res){out.textContent='';var sm=res.summary;out.appendChild(h('div',{'class':'card'},[h('b',{text:res.kind+'：'+sm.ran+'／'+sm.groups+' 組有跑　退步 '+sm.regressed+'　未過門檻 '+sm.belowGate+'　'+(sm.releaseOk?'✅ 可上線':'⛔ 不可上線')+(res.baselineSaved?'　（已存成新基準）':'')})]));
+  res.groups.forEach(function(g){var col=!g.ran?'var(--mut)':(g.regressed?'var(--er)':(g.passedGate?'var(--ok)':'#d97706'));
+   var t=g.ran?(g.pass+'／'+g.n+' = '+(g.rate*100).toFixed(1)+'%　門檻 '+(g.gate*100).toFixed(0)+'%'+(g.prev!=null?'　上次 '+(g.prev*100).toFixed(1)+'%（'+(g.delta>=0?'+':'')+(g.delta*100).toFixed(1)+'）':'　（沒有基準）')):('沒跑：'+g.unavailable);
+   out.appendChild(h('div',{'class':'row',style:'border-left:4px solid '+col+';padding-left:6px'},[h('span',{'class':'n',text:g.group}),g.heldout?h('span',{'class':'badge',text:'留出'}):null,g.recorded?h('span',{'class':'badge',text:'已記錄'}):null,h('span',{style:'color:'+col,text:t}),g.note?h('div',{style:'color:var(--mut);font-size:12px;width:100%',text:g.note}):null,(g.detail&&!g.heldout)?h('details',{},[h('summary',{text:'細節'}),h('pre',{text:JSON.stringify(g.detail,null,1)})]):null]))})}
+ async function run(){out.textContent='評量中…';var x=await api('POST','/api/eval/run',{kind:ksel.value,fromAsset:fa.value||undefined,saveBaseline:sb.checked});if(x.ok===false){out.textContent='';out.appendChild(reason(x.error));return}draw(x)}
+ body.appendChild(modelEvalPanel(r));
+ if(r.items.length){body.appendChild(h('div',{'class':'grp',text:'資產 manifest 裡已有的評量記錄'}));r.items.forEach(function(i){body.appendChild(h('div',{'class':'card'},[h('b',{text:i.kind+'/'+i.name+(i.builtin?'（內建）':'')}),h('pre',{text:JSON.stringify(i.eval,null,1)})]))})}};
+T.domains=async function(body){var r=await api('GET','/api/domains');if(r.ok===false){body.appendChild(reason('讀取領域失敗：'+r.error));return}
+ var ED=window.__domEd||(window.__domEd={text:''}),out=outPane('v:domain','領域結果','🧩'),edBox=h('div'),ta=h('textarea',{rows:'16',style:'width:100%;font-family:monospace;font-size:12px',spellcheck:'false'});ta.value=ED.text||'';ta.addEventListener('input',function(){ED.text=ta.value});
+ function parse(){try{return JSON.parse(ta.value)}catch(e){out.textContent='';out.appendChild(reason('規格不是合法的 JSON：'+e.message));return null}}
+ function setSpec(s){ta.value=JSON.stringify(s,null,1);ED.text=ta.value}
+ function showV(v,extra){out.textContent='';out.appendChild(h('div',{'class':'card'},[h('b',{text:v.ok?'✅ 規格通過驗證':'⛔ 規格沒通過驗證'}),(v.errors||[]).length?h('pre',{text:v.errors.join('\n')}):null,(v.warnings||[]).length?h('pre',{style:'color:#d97706',text:'提醒：\n'+v.warnings.join('\n')}):null,extra||null]))}
+ var caps=r.caps;var capTxt=['blockly：'+(caps.blockly.ok?'可評量':caps.blockly.reason),'matrix：'+(caps.matrix.ok?'可評量'+(caps.matrix.note?'（'+caps.matrix.note+'）':''):caps.matrix.reason),'載入：'+(caps.runtime.ok?'可啟用到離線 AI':caps.runtime.reason)];
+ body.appendChild(h('div',{'class':'card'},[h('b',{text:'領域：新增領域、新增 blockly-teach 與矩陣層的操作'}),h('div',{style:'color:var(--mut);font-size:12px',text:'領域是宣告式規格（JSON）：讀題規則、骨架（blockly）或受限運算式操作（矩陣層）、題目家族、train／holdout 標記。不會執行規格裡的 JS；Python 只進判題沙盒。'}),h('div',{style:'color:var(--mut);font-size:12px',text:capTxt.join('　')}),
+  h('div',{'class':'row'},[h('button',{text:'範例：blockly 奇偶計數',onclick:function(){setSpec(r.demos.blockly)}}),h('button',{text:'範例：矩陣 線性同餘與回文',onclick:function(){setSpec(r.demos.matrix)}}),
+   h('button',{text:'新增空白 blockly 領域',onclick:function(){setSpec({format:'fa-domain-spec',version:1,kind:'blockly',id:'my-domain',label:'我的領域',seed:1,meta:{license:'',source:''},algos:[{key:'my-algo',all:['關鍵詞一'],any:['關鍵詞二','關鍵詞三']}],judge:{checker:'tokens'},skeletons:[],families:[],tasks:[]})}}),
+   h('button',{text:'新增空白矩陣領域',onclick:function(){setSpec({format:'fa-domain-spec',version:1,kind:'matrix',id:'my-ops',label:'我的矩陣操作',seed:1,meta:{license:'',source:''},ops:[{id:'op1',label:'操作一',keywords:[],layout:'lines',input:[{name:'n',type:'int'}],output:{type:'int'},params:{k:[1,2,3]},expr:'n * k'}],tasks:[]})}})])]));
+ body.appendChild(h('div',{'class':'grp',text:'已存的領域（'+r.items.length+'）'}));
+ if(!r.items.length)body.appendChild(h('div',{'class':'row',text:'還沒有領域。用上面的範例或空白規格開始，下方編輯器驗證後按「儲存」。'}));
+ r.items.forEach(function(it){var cb=h('input',{type:'checkbox'});cb.checked=!!it.enabled;
+  cb.addEventListener('change',async function(){var x=await api('POST','/api/domain/enable',{kind:it.kind,name:it.name,enabled:cb.checked});if(x.ok===false){alert(x.error);cb.checked=!cb.checked}else refresh('domains')});
+  var res=h('div'),sm=it.summary;
+  body.appendChild(h('div',{'class':'card'},[h('div',{'class':'row'},[h('b',{text:it.label+'（'+it.kind+'/'+it.name+'）'}),h('span',{'class':'badge',text:it.valid?'規格有效':'規格無效'}),h('span',{'class':'badge',text:it.loaded?'已載入離線 AI':'未載入'}),it.license?h('span',{'class':'badge',text:it.license}):h('span',{'class':'badge',style:'color:#d97706',text:'缺授權'})]),
+   h('div',{style:'color:var(--mut);font-size:12px',text:'訓練題 '+sm.train+'／留出題 '+sm.holdout+(sm.ops!=null?'　操作 '+sm.ops:'　讀題規則 '+sm.algos+'　骨架 '+sm.skeletons+'　家族 '+sm.families)+(it.hasTeacherRows?'　老師題 '+it.hasTeacherRows:'')+(it.source?'　來源：'+it.source:'')}),it.valid?null:h('pre',{text:it.errors.join('\n')}),
+   h('div',{'class':'row'},[h('label',{},[cb,h('span',{text:' 啟用（讓離線 AI 使用）'})]),
+    h('button',{text:'編輯',onclick:async function(){var x=await api('GET','/api/domain?kind='+it.kind+'&name='+encodeURIComponent(it.name));if(x.ok===false){alert(x.error);return}setSpec(x.spec);window.scrollTo(0,document.body.scrollHeight)}}),
+    h('button',{'class':'pri',text:'跑評量',onclick:async function(){res.textContent='評量中…';var x=await api('POST','/api/domain/eval',{kind:it.kind,name:it.name,saveBaseline:false});res.textContent='';if(x.ok===false){res.appendChild(reason(x.error));return}drawEval(res,x,it)}}),
+    h('button',{text:'匯出 .fatrain',onclick:async function(){var x=await api('POST','/api/export',{kind:it.kind,name:it.name});if(x.ok===false)alert(x.error)}}),
+    h('button',{text:'刪除',onclick:async function(){if(!confirm('刪除 '+it.kind+'/'+it.name+'？'))return;var x=await api('POST','/api/asset/delete',{kind:it.kind,name:it.name,confirmed:true});if(x.ok===false)alert(x.error);else refresh('domains')}}),
+    it.kind==='blockly'?h('button',{text:'老師：提議新家族',onclick:function(){teach(it,res)}}):null]),res]))});
+ function drawEval(el,res,it){var sm=res.summary;el.appendChild(h('div',{'class':'card'},[h('b',{text:sm.ran+'／'+sm.groups+' 組有跑　退步 '+sm.regressed+'　未過門檻 '+sm.belowGate+'　'+(sm.releaseOk?'✅ 可上線':'⛔ 不可上線')+(res.baselineSaved?'（已存成新基準）':'')}),
+  h('button',{text:'把這次結果存成基準',onclick:async function(){var x=await api('POST','/api/domain/eval',{kind:it.kind,name:it.name,saveBaseline:true});el.textContent='';if(x.ok===false)el.appendChild(reason(x.error));else drawEval(el,x,it)}})]));
+  res.groups.forEach(function(g){var col=!g.ran?'var(--mut)':(g.regressed?'var(--er)':(g.passedGate?'var(--ok)':'#d97706'));var t=g.ran?(g.pass+'／'+g.n+' = '+(g.rate*100).toFixed(1)+'%　門檻 '+(g.gate*100).toFixed(0)+'%'+(g.prev!=null?'　上次 '+(g.prev*100).toFixed(1)+'%（'+(g.delta>=0?'+':'')+(g.delta*100).toFixed(1)+'）':'　（沒有基準）')):('沒跑：'+g.unavailable);
+   el.appendChild(h('div',{'class':'row',style:'border-left:4px solid '+col+';padding-left:6px'},[h('span',{'class':'n',text:g.group}),g.heldout?h('span',{'class':'badge',text:'留出'}):null,h('span',{style:'color:'+col,text:t}),g.note?h('div',{style:'color:var(--mut);font-size:12px;width:100%',text:g.note}):null,(g.detail&&!g.heldout)?h('details',{},[h('summary',{text:'逐題'}),h('pre',{text:JSON.stringify(g.detail,null,1)})]):null]))})}
+ async function teach(it,el){el.textContent='';var goal=h('input',{type:'text',placeholder:'想強化什麼（例：再加一個「平方和」的家族）',style:'width:300px'}),box=h('div');
+  el.appendChild(h('div',{'class':'card'},[h('b',{text:'老師（線上 AI）提議新家族'}),h('div',{style:'color:var(--mut);font-size:12px',text:'只送訓練部分的規格摘要與目標，不送 holdout。提議一律標 train，經程式驗證（規格檢查、holdout 不混入、參考解在判題沙盒可重現）才暫存，你確認後才寫入。'}),h('div',{'class':'row'},[goal,h('button',{text:'預覽要送出的內容',onclick:async function(){var x=await api('POST','/api/domain/teach',{kind:it.kind,name:it.name,goal:goal.value});box.textContent='';if(x.ok===false){box.appendChild(reason(x.error));return}
+     if(x.needsConfirm){box.appendChild(h('pre',{text:x.willSend.prompt}));box.appendChild(h('button',{'class':'pri',text:'確認送出（'+x.willSend.chars+' 字）',onclick:async function(){box.textContent='等待老師…';var y=await api('POST','/api/domain/teach',{kind:it.kind,name:it.name,goal:goal.value,confirmed:true});box.textContent='';showProp(box,it,y)}}))}}})]),box]))}
+ function showProp(box,it,y){if(y.ok===false){box.appendChild(reason(y.error+(y.problems?'：'+y.problems.join('；'):'')));return}box.appendChild(h('pre',{text:JSON.stringify(y.families,null,1)}));box.appendChild(h('div',{style:'color:var(--mut)',text:y.note}));
+  box.appendChild(h('button',{'class':'pri',text:'提交到領域',onclick:async function(){var z=await api('POST','/api/domain/teach/commit',{kind:it.kind,name:it.name,proposalId:y.proposalId});if(z.ok===false)alert(z.error);else refresh('domains')}}))}
+ body.appendChild(h('div',{'class':'grp',text:'編輯器（規格 JSON）'}));body.appendChild(edBox);
+ var fitSel=h('input',{type:'text',placeholder:'操作 id（matrix）',style:'width:130px'}),fitTa=h('textarea',{rows:'4',style:'width:100%;font-family:monospace;font-size:12px',placeholder:'每行一筆：輸入 ⇒ 輸出（換行寫 \\n），例：1 ⇒ 5。前 N 筆擬合，其餘當驗證。'}),fitN=h('input',{type:'number',value:'2',min:'1',style:'width:50px'});
+ var impA=h('input',{type:'text',placeholder:'匯入既有題庫：資產 kind/name（讀 data/tasks.jsonl）',style:'width:290px'}),impT=h('textarea',{rows:'3',style:'width:100%;font-family:monospace;font-size:12px',placeholder:'或貼 JSONL（每行一題：blockly {id,statement,solution,tests:[{in,out}…]}；matrix {id,statement,examples:[{in,out}…]}）'}),impS=h('select',{},[h('option',{value:'train',text:'train'}),h('option',{value:'holdout',text:'holdout'})]);
+ edBox.appendChild(h('div',{'class':'card'},[ta,h('div',{'class':'row'},[
+  h('button',{text:'驗證',onclick:async function(){var s=parse();if(!s)return;var x=await api('POST','/api/domain/validate',{spec:s});if(x.ok===false){out.textContent='';out.appendChild(reason(x.error));return}var ex=null;if(x.preview)ex=h('details',{open:'open'},[h('summary',{text:'題目預覽（雜湊 '+(x.hash||'').slice(0,12)+'）'}),h('pre',{text:JSON.stringify(x.preview,null,1)})]);showV(x.validation,ex)}}),
+  h('button',{text:'預覽家族題目（含答案）',onclick:async function(){var s=parse();if(!s)return;var x=await api('POST','/api/domain/preview',{spec:s,count:3});out.textContent='';if(x.ok===false){out.appendChild(reason(x.error));return}out.appendChild(h('div',{'class':'card'},[h('b',{text:'家族 '+x.family+'（'+x.split+'）'}),x.note?h('div',{style:'color:#d97706',text:x.note}):null,h('pre',{text:JSON.stringify({statements:x.statements.map(function(q){return q.statement}),tests:x.tests},null,1)})]))}}),
+  h('button',{'class':'pri',text:'儲存成資產',onclick:async function(){var s=parse();if(!s)return;var x=await api('POST','/api/domain/save',{spec:s,replace:false});if(x.ok===false&&x.exists&&confirm('「'+s.id+'」已存在，覆蓋？'))x=await api('POST','/api/domain/save',{spec:s,replace:true});out.textContent='';if(x.ok===false){out.appendChild(reason(x.error));return}refresh('domains')}})]),
+  h('div',{'class':'row'},[impA,impS,h('button',{text:'匯入題目',onclick:async function(){var s=parse();if(!s)return;var x=await api('POST','/api/domain/import',{spec:s,fromAsset:impA.value||undefined,text:impT.value||undefined,split:impS.value});out.textContent='';if(x.ok===false){out.appendChild(reason(x.error));return}setSpec(x.spec);showV(x.validation,h('div',{text:'匯入 '+x.added+' 題'+(x.skipped.length?'，略過 '+x.skipped.length+'：'+x.skipped.slice(0,5).join('；'):'')}))}})]),impT,
+  h('div',{'class':'grp',text:'操作擬合（矩陣層）：用輸入輸出範例看擬合結果與 verified 狀態'}),h('div',{'class':'row'},[fitSel,h('span',{text:'擬合用前'}),fitN,h('span',{text:'筆'}),h('button',{text:'擬合',onclick:async function(){var s=parse();if(!s)return;var ex=fitTa.value.split('\n').filter(function(l){return l.trim()}).map(function(l){var p=l.split('⇒');return {in:(p[0]||'').trim().replace(/\\n/g,'\n')+'\n',out:(p[1]||'').trim().replace(/\\n/g,'\n')+'\n'}});var x=await api('POST','/api/domain/fit',{spec:s,op:fitSel.value,examples:ex,fitN:Number(fitN.value)});out.textContent='';if(x.ok===false){out.appendChild(reason(x.error));return}
+     out.appendChild(h('div',{'class':'card',style:'border-left:4px solid '+(x.verified?'var(--ok)':(x.fitted?'#d97706':'var(--er)'))},[h('b',{text:x.fitted?x.status:'擬合失敗：'+x.reason}),x.fitted?h('pre',{text:'參數 '+JSON.stringify(x.assignment)+'　候選 '+x.candidates+'　試了 '+x.tried+'\n'+x.source}):null]))}})]),fitTa,out]));
+};
+T.log=async function(body){var r=await api('GET','/api/log');if(!r.log.length)body.appendChild(h('div',{'class':'row',text:'本次開啟後還沒有紀錄。（紀錄只保留在這個視窗開啟期間；寫成 log.jsonl 屬後續步驟）'}));
+ r.log.slice().reverse().forEach(function(x){body.appendChild(h('div',{'class':'row'},[h('span',{'class':'badge',text:new Date(x.at).toLocaleTimeString()}),h('span',{'class':'n',style:x.level==='error'?'color:var(--er)':'',text:x.text})]))})};
+// ----- LoRA 登錄 -----
+// 原生推論的 LoRA 槽版：標準版 q8 → 槽版自動轉換；沒有標準版時列出要下載的檔名／來源／大小，使用者按同意才下載
+async function slotCard(body){
+ var s=await api('GET','/api/lora/slot');if(s.available===false||s.ok===false&&!s.phase)return;
+ var card=h('div',{'class':'card'});body.appendChild(card);
+ var PH={idle:'閒置',hash:'核對來源檔 sha256',build:'改寫成 LoRA 槽版',download:'下載中',ready:'已就緒',failed:'失敗',need_std:'需要標準版模型'};
+ function draw(s){card.textContent='';
+  card.appendChild(h('b',{text:'原生推論用的模型（LoRA 槽版）'}));
+  var line=s.slot?'已就緒：LoRA 槽寬 '+s.slot.rank+'，adapter 檔 '+fmtB(s.slot.total_bytes)+'（'+s.slot.model+'）':(s.standard?'已找到標準版模型（'+fmtB(s.standard.bytes)+'），套用 LoRA 時會自動轉換並快取；也可以現在轉換':'還沒有標準版 Qwen3-0.6B 量化模型');
+  card.appendChild(h('div',{style:'font-size:12px;margin:4px 0',text:line}));
+  if(s.phase&&s.phase!=='idle'&&s.phase!=='ready'){card.appendChild(h('div',{'class':'row'},[h('span',{'class':'badge '+(s.phase==='failed'?'er':'wn'),text:PH[s.phase]||s.phase}),h('span',{text:(s.detail||'')+(s.total?'　'+fmtB(s.done)+' / '+fmtB(s.total)+'（'+Math.floor(100*s.done/s.total)+'%）':'')})]))}
+  if(s.error)card.appendChild(h('div',{style:'color:var(--er)',text:'⚠️ '+s.error}));
+  var busy=s.phase==='hash'||s.phase==='build'||s.phase==='download';
+  if(s.missing&&s.missing.files&&s.missing.files.length){var m=s.missing;
+   card.appendChild(h('div',{style:'font-size:12px;color:var(--mut);margin-top:6px',text:'需要下載（來自 '+m.repo+'，放到 '+m.destDir+'）：'}));
+   m.files.forEach(function(f){card.appendChild(h('div',{style:'font-size:12px',text:'・'+f.name+'　'+fmtB(f.bytes)+'　'+f.url}))});
+   card.appendChild(h('button',{'class':'pri',text:'同意並下載（共 '+fmtB(m.totalBytes)+'）',disabled:busy,onclick:async function(){
+    if(!confirm('將從 '+m.repo+' 下載 '+m.files.length+' 個檔案，共 '+fmtB(m.totalBytes)+'：\n'+m.files.map(function(f){return f.name+'（'+fmtB(f.bytes)+'）\n'+f.url}).join('\n')+'\n\n下載完成會核對 sha256。確定下載？'))return;
+    api('POST','/api/lora/slot/download',{confirm:true,files:m.files}).then(function(x){if(x&&x.ok===false)alert(x.message||x.error||'下載失敗');poll()});setTimeout(poll,500)}}));
+  }else if(s.standard&&!s.slot){card.appendChild(h('button',{text:'現在轉換成槽版',disabled:busy,onclick:async function(){await api('POST','/api/lora/slot/prepare',{});poll()}}))}
+ }
+ var timer=null;
+ async function poll(){var x=await api('GET','/api/lora/slot');if(!card.isConnected)return;draw(x);clearTimeout(timer);if(x.phase==='hash'||x.phase==='build'||x.phase==='download')timer=setTimeout(poll,1000)}
+ draw(s);if(s.phase==='hash'||s.phase==='build'||s.phase==='download')timer=setTimeout(poll,1000);
+}
+// LoRA 介紹／model card（DESIGN §21）：讀 /api/lora/card，顯示介紹、會附帶的能力、已知限制與評量（缺的寫無資料）
+async function loraIntro(e,box){box.textContent='';var x=await api('GET','/api/lora/card?id='+encodeURIComponent('lora/'+e.id));
+ if(x.ok===false){box.appendChild(reason('讀取介紹失敗：'+x.error));return}
+ if(!x.hasCard){box.appendChild(reason('這個 LoRA 沒有 model_card.json，沒有介紹與能力說明。'));return}
+ box.innerHTML=FaStudioLoraManage.cardIntroHTML(x.card)}
+T.lora=async function(body){
+ var r=await api('GET','/api/lora');if(r.ok===false){body.appendChild(reason('讀取 LoRA 登錄失敗：'+r.error));return}
+ var st=await api('GET','/api/lora/status');
+ body.appendChild(h('div',{style:'color:var(--mut);font-size:12px',text:'主程式目前使用的基底模型：'+r.env.base+'。LoRA 槽寬（rank）'+r.env.rank_slots.join('／')+'、提示格式版本 '+r.env.prompt_format_version+'；記憶體預算 '+fmtB(r.budget)+'，最多同時啟用 '+r.maxActive+' 顆（超過時要先卸下一顆）。'}));
+ if(r.applyBlocker)body.appendChild(h('div',{'class':'warn',text:'⚠️ 載入 ≠ 套用：'+r.applyBlocker}));
+ if(st.ok!==false&&st.native){var nat=st.native,last=nat.last;
+  if(nat.available===false||(nat.ok===false&&!last))body.appendChild(h('div',{'class':'todo',text:'原生推論套用狀態：'+(nat.error||nat.reason||'無法取得')}));
+  else body.appendChild(h('div',{'class':last&&last.ok?'todo':'warn',text:last?('原生推論套用狀態：'+(last.ok?'已套用 '+((last.applied||[]).join('、')||'（無）'):'未套用：'+(last.error||'原因不明'))):'原生推論套用狀態：目前沒有套用任何 LoRA（基底）'}));
+ }
+ if(r.dataOnly&&r.dataOnly.length)body.appendChild(h('div',{'class':'todo',text:'資料資產（只含資料，不是 adapter，不進登錄表）：'+r.dataOnly.join('、')}));
+ await slotCard(body);
+ body.appendChild(h('div',{'class':'row'},[h('button',{text:'重新整理',onclick:function(){refresh('lora')}}),h('button',{text:'全部卸載',onclick:async function(){await api('POST','/api/lora/unload',{});refresh('lora')}})]));
+ if(st.ok===false){body.appendChild(reason('讀取登錄狀態失敗：'+st.error))}
+ else{
+  if(!window.FaStudioLoraManage){body.appendChild(reason('LoRA 管理模組沒有載入（畫面內缺 lora_manage_core，需要重新嵌入）'));return}
+  var LM=window.FaStudioLoraManage, model={rows:LM.rowsFromStatus(st),budget:LM.budgetOf(st),busy:LM.busyText(st)};
+  var box=h('div',{}),cardBox=h('div',{});box.innerHTML=LM.renderLoraManageHTML(model);body.appendChild(box);body.appendChild(cardBox);
+  var tb=Date.now(),bv;try{bv=await LM.withTimeout(api('GET','/api/builtin'),20000,'讀取內建 LoRA 清單')}catch(e){bv={ok:false,available:true,master:false,entries:[],message:LM.errorText('讀取內建 LoRA 清單',e,Date.now()-tb)}}
+  var bBox=h('div',{});bBox.innerHTML=LM.builtinCardsHTML(bv);body.appendChild(bBox);
+  bBox.addEventListener('click',async function(ev){var b=ev.target.closest&&ev.target.closest('[data-builtin-action]');if(!b||b.disabled)return;var act=b.getAttribute('data-builtin-action'),bid=b.getAttribute('data-id'),x=null;
+   if(act==='fetch'){b.disabled=true;b.textContent='下載中…';x=await api('POST','/api/builtin/fetch',{id:bid})}
+   else if(act==='delete'){if(!confirm('刪除內建 LoRA「'+bid+'」？之後用到時會重新下載（約 40 MB）。'))return;x=await api('POST','/api/builtin/delete',{id:bid})}
+   else if(act==='refresh')x=await api('POST','/api/builtin/refresh',{});
+   else if(act==='master')x=await api('POST','/api/builtin/master',{on:b.checked});
+   else if(act==='enable')x=await api('POST','/api/builtin/enable',{id:bid,on:b.checked});
+   if(x&&x.ok===false)alert(x.error||x.message||'操作失敗');
+   refresh('lora')});
+  if(model.rows.length>1){var sa=h('select',{},model.rows.map(function(q){return h('option',{value:q.id,text:q.name+'（'+q.version+'）'})})),sb=h('select',{},model.rows.map(function(q){return h('option',{value:q.id,text:q.name+'（'+q.version+'）'})}));sb.selectedIndex=1;var cmpBox=h('div',{});
+   body.appendChild(h('div',{'class':'grp',text:'版本比較（兩個已登錄的 LoRA）'}));body.appendChild(h('div',{'class':'row'},[sa,sb,h('button',{text:'比較',onclick:async function(){var x=await api('GET','/api/lora/compare?a='+encodeURIComponent(sa.value)+'&b='+encodeURIComponent(sb.value));cmpBox.textContent='';if(x.ok===false){cmpBox.appendChild(reason(x.error));return}cmpBox.innerHTML=LM.renderCompareHTML(x.diff)}})]));body.appendChild(cmpBox)}
+  box.addEventListener('click',async function(ev){var b=ev.target.closest&&ev.target.closest('[data-lora-action]');if(!b||b.disabled)return;
+   var id=b.getAttribute('data-id'),act=b.getAttribute('data-lora-action'),row=model.rows.filter(function(x){return x.id===id})[0],x=null;
+   if(act==='card'){cardBox.textContent='';var c=await api('GET','/api/lora/card?id='+encodeURIComponent('lora/'+id));if(c.ok===false){cardBox.appendChild(reason('讀取介紹失敗：'+c.error));return}cardBox.innerHTML=LM.registryCardHTML(row)+(c.hasCard?LM.cardIntroHTML(c.card):'');if(!c.hasCard)cardBox.appendChild(reason('這個 LoRA 沒有 model_card.json，沒有介紹與能力說明。'));return}
+   if(act==='load')x=await api('POST','/api/lora/load',{ids:[id]});
+   else if(act==='unload')x=await api('POST','/api/lora/unload',{id:id});
+   else if(act==='pin')x=await api('POST','/api/lora/pin',{id:id,on:!row.pinned});
+   else if(act==='enable')x=await api('POST','/api/lora/enable',{id:id,on:!row.enabled});
+   else if(act==='remove'){if(!confirm('移除 LoRA「'+id+'」？資產會被刪除，不能復原。'))return;x=await api('POST','/api/asset/delete',{kind:'lora',name:id,confirmed:true})}
+   else if(act==='replace'){var loaded=model.rows.filter(function(q){return q.loaded}).map(function(q){return q.id});var outId=loaded.length===1?loaded[0]:(loaded.length?prompt('要換出哪一個（目前載入：'+loaded.join('、')+'）',loaded[0]):null);if(!outId){alert('目前沒有載入的 LoRA 可以換出，請先載入一個');return}x=await api('POST','/api/lora/replace',{outId:outId,inId:id})}
+   if(x&&x.ok===false)alert(x.error+(x.rolledBack?'（已還原）':''));
+   refresh('lora')});
+ }
+ (r.invalid||[]).forEach(function(x){body.appendChild(h('div',{'class':'warn',text:'登錄項不合法：'+x.id+'：'+x.error}))});
+ var q=h('input',{type:'text',placeholder:'輸入一句使用者指令，看按需選用會挑哪個 adapter（不會載入）'}),out=outPane('v:select','按需選用結果','🎯',h('pre'));
+ body.appendChild(h('div',{'class':'grp',text:'按需選用試算'}));body.appendChild(q);
+ body.appendChild(h('button',{text:'試算',onclick:async function(){var x=await api('POST','/api/lora/select',{text:q.value});out.style.display='';out.textContent='會選用：'+(x.plan.map(function(p){return p.id}).join('、')||'（沒有）')+'\n略過：\n'+x.skipped.map(function(s){return ' • '+s.id+'：'+s.reason}).join('\n')}}))};
+// ----- 資料匯入 -----
+T.ingest=async function(body){
+ var r=await api('GET','/api/ingest');
+ body.appendChild(h('div',{'class':'todo',text:'來源 → 清洗（正規化、依 contextWindow 比例切塊、遮個資與密鑰、品質與重複過濾、授權標記）→ 語料塊＋樣本請求單（老師可領取）。語料塊本身不是訓練樣本。'}));
+ var src=h('select',{},[['wiki','wiki／文件資料夾（.md .html .txt）'],['open_source','開源專案資料夾（偵測 LICENSE）'],['book','書本內容（你自己提供的文字檔）'],['aidoc','aiDoc 產物（/aidoc save 或 index.json 的 JSON）']].map(function(x){return h('option',{value:x[0],text:x[1]})}));
+ var cw=h('input',{type:'text',value:'4096',style:'width:90px'}),bt=h('input',{type:'text',placeholder:'書名（書本來源）'});
+ body.appendChild(h('label',{text:'來源'}));body.appendChild(src);
+ body.appendChild(h('div',{'class':'row'},[h('span',{text:'目標模型的 contextWindow（切塊大小依它縮放）'}),cw]));body.appendChild(bt);
+ var ta=h('textarea',{placeholder:'一行一個：本機路徑（C:\\docs\\wiki）、檔案存取資料夾參照（fap:我的資料夾/子路徑）、或網址（https://github.com/owner/repo/wiki、raw 檔網址）。多行＝多個資料夾／來源',style:'width:100%;height:76px'}),pinBox=h('div',{'class':'row'});
+ body.appendChild(h('div',{'class':'card'},[h('b',{text:'輸入欄位'}),ta,h('div',{style:'color:var(--mut);font-size:12px',text:'本機路徑只有桌面版能用（網頁版瀏覽器沙盒不能用路徑讀檔，請用「選檔案／資料夾」或 fap:）。網址只抓文字（wiki 頁、.md／.txt／.html），連網前會先列出要連線的網址請你確認，不下載壓縮檔或二進位。'}),
+  h('div',{'class':'row'},[h('button',{'class':'pri',text:'清洗這些輸入',onclick:async function(){var lines=ta.value;var pl=await api('POST','/api/ingest/plan',{lines:lines});var conf=false;if(pl.urls&&pl.urls.length){var msg='要連網取得以下內容（你主動操作）：\n'+pl.urls.map(function(u){return u.url+(u.ok?'\n  → '+u.willFetch.join('、'):'\n  ✗ '+u.error)}).join('\n')+'\n\n確定連線？';if(!confirm(msg))return;conf=true}
+    var x=await api('POST','/api/ingest/from',{source:src.value,lines:lines,confirmedUrls:conf,contextWindowTokens:parseInt(cw.value,10)||4096,title:bt.value});if(x.ok===false){alert(x.error+(x.sources?'\n'+x.sources.map(function(s){return s.value+'：'+(s.error||'')}).join('\n'):''));return}refresh('ingest')}}),
+   h('button',{text:'釘選第一行',onclick:async function(){var l=ta.value.split('\n')[0].trim();if(!l)return;var t=/^https?:/i.test(l)?'url':(/^fap:/i.test(l)?'fap':'path');var lb=prompt('釘選名稱',l.slice(0,40));if(lb===null)return;var x=await api('POST','/api/ingest/pin',{label:lb,type:t,value:l});if(x.ok===false)alert(x.error);else loadPins()}})]),pinBox]));
+ async function loadPins(){var p=await api('GET','/api/ingest/pins');pinBox.textContent='';if(!p.pins.length){pinBox.appendChild(h('span',{style:'color:var(--mut);font-size:12px',text:'還沒有釘選的常用來源'}));return}p.pins.forEach(function(q){pinBox.appendChild(h('span',{'class':'badge'},[h('a',{href:'#',text:q.label,title:q.value,onclick:function(e){e.preventDefault();ta.value=(ta.value?ta.value+'\n':'')+q.value}}),h('a',{href:'#',text:' ✕',onclick:async function(e){e.preventDefault();await api('POST','/api/ingest/unpin',{id:q.id});loadPins()}})]))})}
+ loadPins();
+ body.appendChild(h('div',{'class':'row'},[h('button',{'class':'pri',text:'選檔案／資料夾並清洗…',onclick:async function(){var x=await api('POST','/api/ingest/pick',{source:src.value,contextWindowTokens:parseInt(cw.value,10)||4096,title:bt.value});if(x.ok===false){alert(x.error);return}refresh('ingest')}})]));
+ if(!r.has){body.appendChild(h('div',{style:'color:var(--mut)',text:'還沒有匯入。'}));return}
+ var st=r.stats;
+ if(r.inputs&&r.inputs.length)body.appendChild(h('div',{'class':'card'},[h('b',{text:'這次的輸入來源'})].concat(r.inputs.map(function(s){return h('div',{style:'font-size:12px;color:'+(s.ok?'inherit':'var(--er)')},[h('span',{text:(s.type==='url'?'🌐 ':(s.type==='fap'?'📁 ':'💻 '))+s.value+'　→　'+s.files+' 個檔案、'+fmtB(s.bytes)+(s.skipped?'、略過 '+s.skipped:'')+(s.error?'　✗ '+s.error:'')}),(s.fetched||[]).length?h('details',{},[h('summary',{text:'連線明細'}),h('pre',{text:s.fetched.map(function(f){return (f.ok?'✓ ':'✗ ')+f.url+'　'+(f.status||'')+'　'+(f.bytes!=null?fmtB(f.bytes):'')+(f.error?'　'+f.error:'')}).join('\n')})]):null])}))));
+ body.appendChild(h('div',{'class':'card'},[h('b',{text:'目前結果（'+r.source+(r.savedAs?'，已存成 lora/'+r.savedAs:'，尚未儲存')+'）'}),
+  h('div',{text:'語料塊 '+st.chunks+'（train '+st.train+'／heldout '+st.heldout+'），約 '+st.token_est+' tokens；可進內建 '+st.builtin_allowed+'；拒絕 '+r.rejectedTotal+'；略過檔案 '+r.skippedTotal}),
+  h('div',{text:'遮蔽個資／密鑰：email '+st.redactions.email+'、電話 '+st.redactions.phone+'、身分證 '+st.redactions.id+'、金鑰 '+st.redactions.secret}),
+  h('div',{text:'授權：'+Object.keys(r.licenses).map(function(k){return k+' '+r.licenses[k]}).join('、')+'　（只有寬鬆授權才可進內建；未知／使用者提供只留在你的資產）'}),
+  h('div',{text:'切塊：目標 '+r.sizing.target+'、上限 '+r.sizing.max+' tokens（contextWindow '+r.sizing.contextWindowTokens+'）'}),
+  h('div',{text:'請求單：待領 '+(r.requests.pending||0)+'、已領 '+(r.requests.claimed||0)+'、完成 '+(r.requests.done||0)+'；樣本 '+r.samples+' 列'})]));
+ body.appendChild(h('div',{'class':'row'},[h('button',{text:'產生規則樣本（不用 AI）',onclick:async function(){var x=await api('POST','/api/ingest/rules',{});if(x.ok===false)alert(x.error);else alert('新增 '+x.added+' 列規則樣本（答案逐字取自語料塊）'+(x.invalid.length?'\n不合格：'+x.invalid.length:''));refresh('ingest')}}),
+  h('button',{'class':'pri',text:'存成資產',onclick:async function(){var n=prompt('資產名稱（kind=lora，只含資料）','corpus-'+new Date().toISOString().slice(0,10));if(!n)return;var x=await api('POST','/api/ingest/save',{name:n});if(x.ok===false&&/已存在/.test(x.error)&&confirm(x.error+'\n要覆蓋嗎？'))x=await api('POST','/api/ingest/save',{name:n,overwrite:true});if(x.ok===false)alert(x.error);refresh('ingest')}})]));
+ // 展開的內容一律開在右邊分頁（略過的檔案、語料塊預覽）；左邊只留一行摘要與按鈕
+ var chunkView=function(){openView('ingest-chunks','語料塊預覽（'+r.preview.length+'／'+st.chunks+' 塊）',async function(b){
+   b.appendChild(h('div',{'class':'grp',text:'語料塊預覽（可逐塊拒絕）'}));
+   r.preview.forEach(function(c){b.appendChild(h('div',{'class':'card'},[h('div',{'class':'row'},[h('span',{'class':'n',text:(c.heading||c.path||c.id)}),h('span',{'class':'badge '+(c.builtin_allowed?'ok':'wn'),text:c.license+(c.user_supplied?'（你提供）':'')}),h('span',{'class':'badge',text:c.tokens+' tokens｜'+c.split}),h('button',{'class':'dng',text:'拒絕這塊',onclick:async function(){await api('POST','/api/ingest/drop',{chunkId:c.id});refresh('ingest');var nr=await api('GET','/api/ingest');if(nr&&nr.preview){r.preview=nr.preview;r.stats=nr.stats;st=nr.stats;chunkView()}}})]),h('div',{style:'font-size:12px;color:var(--mut)',text:c.head})]))});
+   if(st.chunks>r.preview.length)b.appendChild(h('div',{style:'color:var(--mut)',text:'…還有 '+(st.chunks-r.preview.length)+' 塊（存成資產後可在「資料集」分頁預覽 data/corpus.jsonl）'}))},'🧩')};
+ body.appendChild(h('div',{'class':'row'},[h('button',{text:'語料塊預覽（'+r.preview.length+'／'+st.chunks+' 塊，可逐塊拒絕）→ 開在右邊',onclick:chunkView}),
+  r.skipped.length?h('button',{text:'略過的檔案（'+r.skipped.length+'）→ 開在右邊',onclick:function(){openView('ingest-skipped','略過的檔案（'+r.skipped.length+'）',async function(b){r.skipped.forEach(function(s2){b.appendChild(h('div',{style:'font-size:12px;color:var(--mut)',text:s2.path+'：'+s2.reason}))})},'🚫')}}):null]))};
+// ----- 資料匯入：載入已存的資料資產 -----
+T.teacher=async function(body){var r=await api('GET','/api/teacher');if(r.ok===false){body.appendChild(reason(r.error));return}
+ body.appendChild(h('div',{'class':'card'},[h('b',{text:'老師迴圈'}),h('div',{style:'color:var(--mut);font-size:12px',text:'缺口驅動：先看評量弱項 → 線上 AI 只能用白名單工具（'+r.tools.join('、')+'）補訓練資料 → 每筆都經程式驗證才收（留出題不可見、不可教）→ 重評量，沒改善就回滾並停止。不會自動訓練；送出前會先顯示要送什麼。單次上限：'+r.limits.maxRows+' 筆、'+r.limits.maxRounds+' 輪。'}),r.canRun?null:h('div',{'class':'warn',text:'目前不能執行老師：'+r.whyNot})]));
+ var ks=h('select',{},r.kinds.map(function(k){return h('option',{value:k,text:k})})),goal=h('input',{type:'text',placeholder:'目標（例：強化 L2 自動機）',style:'width:260px'}),fa=h('input',{type:'text',placeholder:'既有資料資產（選填，kind/name）'}),tg=h('input',{type:'text',placeholder:'寫入哪個資產（名稱）'}),box=h('div');
+ body.appendChild(h('div',{'class':'row'},[ks,goal,fa,tg,h('button',{'class':'pri',text:'建立並算缺口',onclick:async function(){var x=await api('POST','/api/teacher/plan',{kind:ks.value,goal:goal.value,fromAsset:fa.value||undefined,target:tg.value||undefined});if(x.ok===false){box.textContent='';box.appendChild(reason(x.error));return}showS(x.session)}})]));body.appendChild(box);
+ function showS(s){box.textContent='';box.appendChild(h('div',{'class':'card'},[h('b',{text:'工作階段 '+s.id+'（'+s.kind+'）狀態：'+s.state}),
+   s.preview&&s.state==='planned'?h('div',{},[h('div',{'class':'warn',text:'即將送給線上 AI 的內容（'+s.preview.bytes+' 字元；只含資料集摘要與評量缺口，不含使用者檔案、不含留出題）：'}),h('pre',{text:s.preview.prompt}),
+     h('button',{'class':'pri',text:'確認送出並執行',onclick:async function(){box.insertBefore(h('div',{text:'老師執行中…（會花一些時間）'}),box.firstChild);var x=await api('POST','/api/teacher/run',{id:s.id,confirmed:true,previewHash:s.preview.hash});if(x.ok===false){alert(x.error);return}showS(x.session)}})]):null,
+   s.report?h('div',{},[h('div',{text:'結果：'+s.report.state+'；新增 '+s.report.added+'、回滾 '+s.report.rolledBack+'、被拒 '+s.report.refused+'；剩餘弱項 '+s.report.gapLeft}),h('div',{style:'color:var(--mut);font-size:12px',text:s.report.note}),h('pre',{text:JSON.stringify(s.report.rounds,null,1)})]):null]));
+  s.items.forEach(function(it){box.appendChild(h('div',{'class':'row'},[h('span',{'class':'badge '+(it.status==='accepted'?'ok':''),text:it.status}),h('span',{'class':'n',text:it.brief}),h('span',{style:'color:var(--mut);font-size:12px',text:'驗證：'+it.verified_by}),it.status==='accepted'?h('button',{'class':'dng',text:'拒絕這筆',onclick:async function(){var x=await api('POST','/api/teacher/reject',{id:s.id,itemId:it.id});if(x.ok===false)alert(x.error);else{var y=await api('GET','/api/teacher/session?id='+s.id);showS(y.session)}}}):null]))});
+  if(s.counts.accepted){box.appendChild(h('button',{'class':'pri',text:'寫入資產（不會開始訓練）',onclick:async function(){var x=await api('POST','/api/teacher/commit',{id:s.id,name:tg.value||s.target||undefined});alert(x.ok===false?x.error:x.note+'（'+x.asset+'，共 '+x.total+' 筆）')}}))}
+  if(s.log.length)box.appendChild(h('details',{},[h('summary',{text:'紀錄'}),h('pre',{text:s.log.map(function(l){return l.text}).join('\n')})]))}
+ if(r.sessions.length)showS(r.sessions[r.sessions.length-1]);
+ if(r.queue){body.appendChild(h('div',{'class':'card'},[h('b',{text:'樣本請求單佇列'}),h('div',{text:'待領 '+(r.queue.pending||0)+'、已領 '+(r.queue.claimed||0)+'、完成 '+(r.queue.done||0)+'；已收樣本 '+r.samples+' 列'}),h('div',{style:'color:var(--mut);font-size:12px',text:'老師領取（/api/teacher/claim）、回交（/api/teacher/submit）會先通過程式驗證：schema、答案要有語料塊依據、不得含個資、不得引用 heldout。'})]))}};
+// ----- 訓練 -----
+var polling=null,lossHist=[];
+// 流程總覽（DESIGN §19）：五種訓練的階段圖、即時狀態（train.log）、匯出格式、下一次該加強什麼（eval.json）；執行中每 2 秒重讀
+T.pipeline=async function(body){
+  var kinds=['lora','llm','colu','matrix','blockly'],st=T._pipe||(T._pipe={kind:'lora',name:'',run:'',env:'desktop',timer:null}),out=h('div',{});
+  var sel=h('select',{onchange:function(){st.kind=this.value;draw()}});kinds.forEach(function(k){var o=h('option',{value:k,text:k});if(k===st.kind)o.selected=true;sel.appendChild(o)});
+  var nm=h('input',{value:st.name,placeholder:'資產名稱（可省）',oninput:function(){st.name=this.value}});
+  var rn=h('input',{value:st.run,placeholder:'訓練資料夾（可省；留空用最近一次訓練）',size:44,oninput:function(){st.run=this.value}});
+  var ev=h('select',{onchange:function(){st.env=this.value;draw()}});[['desktop','桌面本機'],['web','網頁']].forEach(function(p){var o=h('option',{value:p[0],text:p[1]});if(p[0]===st.env)o.selected=true;ev.appendChild(o)});
+  body.appendChild(h('div',{'class':'row'},[sel,nm,rn,ev,h('button',{text:'重新整理',onclick:function(){draw()}})]));body.appendChild(out);
+  var WHERE={add_data:'ingest',reweight:'train',hparam:'train'};
+  async function draw(){
+    if(st.timer){clearTimeout(st.timer);st.timer=null}
+    var q='/api/pipeline?kind='+encodeURIComponent(st.kind)+'&name='+encodeURIComponent(st.name)+'&run='+encodeURIComponent(st.run)+'&env='+encodeURIComponent(st.env);
+    var r=await api('GET',q);var adv=st.name?await api('GET','/api/advice?kind='+encodeURIComponent(st.kind)+'&name='+encodeURIComponent(st.name)):null;
+    out.textContent='';
+    if(!window.FaStudioPipelineView){out.appendChild(reason('流程總覽模組沒有載入（需要重新嵌入 pipeline_view_core.js）'));return}
+    var box=h('div',{});box.innerHTML=FaStudioPipelineView.renderPipelineHTML(r,adv);out.appendChild(box);
+    box.querySelectorAll('.act').forEach(function(b){b.addEventListener('click',function(){var id=WHERE[b.getAttribute('data-action')]||'ingest';setL(Lay.activate(L,id))})});
+    if(r&&r.live&&r.live.logState==='進行中')st.timer=setTimeout(draw,2000);
+  }
+  draw();
+};
+T.train=async function(body){
+ var kinds=[['lora','LoRA（語言模型）'],['trainer','離線訓練器'],['colu','CoLU'],['uml','UML 設計'],['blockly','積木課程'],['matrix','矩陣層']];
+ var ksel=h('select',{},kinds.map(function(k){return h('option',{value:k[0],text:k[1]})}));var out=h('div');
+ /* 簡單模式（精靈，一步一步照著填）／進階模式（原本全部欄位）：選擇記在這個瀏覽器，下次開啟沿用 */
+ var MODE='simple';try{MODE=localStorage.getItem('fa_train_mode')||'simple'}catch(e){}
+ var adv=h('div'),wiz=h('div');adv.appendChild(h('label',{text:'訓練種類'}));adv.appendChild(ksel);adv.appendChild(out);
+ var bSimple=h('button',{text:'🧭 簡單模式（一步一步）'}),bAdv=h('button',{text:'🛠 進階模式（全部設定）'});
+ function setMode(m){MODE=m;try{localStorage.setItem('fa_train_mode',m)}catch(e){}bSimple.className=m==='simple'?'pri':'';bAdv.className=m==='adv'?'pri':'';wiz.style.display=m==='simple'?'':'none';adv.style.display=m==='adv'?'':'none';if(m==='simple')trainWizard(wiz);else if(!setMode.built){setMode.built=true;build()}}
+ bSimple.onclick=function(){setMode('simple')};bAdv.onclick=function(){setMode('adv')};
+ body.appendChild(modelTypePanel(function(){refresh('train')}));body.appendChild(h('div',{'class':'row'},[bSimple,bAdv]));body.appendChild(wiz);body.appendChild(adv);
+ var buildTok=0;async function build(){var my=++buildTok;out.textContent='';var mc=mtGet();if(mc&&mc.status!=='done'){out.appendChild(mtWarn(mc));out.appendChild(mtStartBtn(mc));return}if(mc&&mc.goal==='lora'&&ksel.value!=='lora')ksel.value='lora';var kind=ksel.value,r=await api('GET','/api/backends?kind='+kind);if(my!==buildTok)return;if(r.ok===false){out.appendChild(h('div',{'class':'warn',text:'讀取運算後端失敗：'+r.error}));return}
+  if(r.backends&&r.backends.some(function(b){return b.probing}))setTimeout(function(){if(my===buildTok)build()},1500);
+  /* 2026-11-12：純處理器不可用（缺套件／版本太舊）時，使用者正在照指令安裝——每 8 秒自動重探，裝好就自己變可用，不必切分頁或重啟 */
+  if(kind==='lora'&&r.backends&&r.backends.some(function(b){return b.id==='cpu-py'&&!b.available&&!b.probing}))setTimeout(function(){if(my===buildTok&&out.isConnected)build()},8000);
+  if(r.note)out.appendChild(h('div',{'class':'warn',text:r.note}));
+  if(kind!=='lora'){symTrain(out,kind);return}
+  var bs=h('select',{});var webOk=r.backends.some(function(b){return b.id==='wasm-web'&&b.available}),hostOk=r.backends.some(function(b){return b.id!=='wasm-web'&&b.available});
+  bs.appendChild(h('option',{value:'auto',text:'自動（建議）'+(r.selection&&r.selection.chosen?' → '+r.selection.chosen:(!hostOk&&webOk?' → 網頁處理器（桌面版後端不可用，自動退到頁內 WebAssembly）':(r.selection&&r.selection.reason?'：'+r.selection.reason.slice(0,60):'')))}));
+  var names={'cpu-py':'純處理器（Python，桌面版）','wasm-web':'網頁處理器（頁內 WebAssembly，慢但正確、可暫停匯出）','webgpu':'WebGPU','directml':'DirectML','vulkan':'Vulkan','cudaweb':'cudaweb（GPU 運算核心）'};
+  r.backends.forEach(function(b){bs.appendChild(h('option',{value:b.id,disabled:!b.available,text:(names[b.id]||b.id)+(b.available?'':'（不可用）')}))});
+  out.appendChild(h('label',{text:'運算後端'}));out.appendChild(bs);
+  /* cudaweb 可用時也要顯示 reason（實際走哪一層、降級原因），其他後端只在不可用時顯示 */
+  var why=r.backends.filter(function(b){return !b.available||(b.id==='cudaweb'&&b.reason)});if(why.length){var ul=h('div',{style:'color:var(--mut);font-size:12px'});why.forEach(function(b){ul.appendChild(h('div',{text:'• '+(names[b.id]||b.id)+'：'+(b.reason||'')}))});out.appendChild(ul)}
+  if(r.hw)out.appendChild(h('div',{style:'color:var(--mut);font-size:12px;margin-top:4px',text:'電腦：'+r.hw.cpuModel+'，'+r.hw.cores+' 個核心；訓練會用 '+r.threads+' 個（Configure：'+(r.config.cpuCores==='auto'?'自動＝全部減 1':r.config.cpuCores)+'）'}));
+  // 設定
+  if(r.config){var cc=h('input',{type:'text',value:String(r.config.cpuCores),style:'width:80px'});out.appendChild(h('div',{'class':'row'},[h('span',{text:'核心數（auto 或整數）'}),cc,h('button',{text:'套用',onclick:async function(){var v=/^\d+$/.test(cc.value)?parseInt(cc.value,10):cc.value;var x=await api('POST','/api/config',{patch:{cpuCores:v}});alert(x.ok===false?x.error:(x.errors.concat(x.warnings).join('\n')||'已更新'));build()}})]))}
+  // 協作（實驗功能，預設關）與全參數（llm_full）後端自動選擇
+  coopPanel(out); llmFullPanel(out);
+  // 基準
+  out.appendChild(h('div',{'class':'grp',text:'基準測試'}));var bb=h('div',{'class':'row'}),bt=h('div');
+  var bStart=h('button',{text:'跑基準測試',disabled:!r.desktop,onclick:async function(){var x=await api('POST','/api/bench/start',{kind:'lora'});if(x.ok===false){alert(x.error);return}pollBench(bt,bStart,bStop)}}),bStop=h('button',{text:'停止',disabled:true,onclick:function(){api('POST','/api/bench/stop',{})}});
+  bb.appendChild(bStart);bb.appendChild(bStop);bb.appendChild(h('span',{style:'color:var(--mut);font-size:12px',text:'小（30 步、16 筆）、背景執行、至少留 1 個核心、不下載任何檔案'}));out.appendChild(bb);out.appendChild(bt);
+  // 訓練表單
+  out.appendChild(h('div',{'class':'grp',text:'訓練'}));
+  var stp=h('input',{type:'text',value:'100'}),lrI=h('input',{type:'text',value:'0.001'}),nm=h('input',{type:'text',placeholder:'資產名稱（輸出資料夾用）'}),base=h('input',{type:'text',value:'Qwen/Qwen3-0.6B'}),tf=h('input',{type:'text',placeholder:'訓練資料檔 .jsonl 的絕對路徑'}),od=h('input',{type:'text',placeholder:'（留空＝自動放在使用者資料夾 studio/runs/名稱）'});
+  var dsRef=h('select',{style:'width:100%'},[h('option',{value:'',text:'（載入資料集清單…）'})]);
+  api('GET','/api/datasets').then(function(x){dsRef.textContent='';dsRef.appendChild(h('option',{value:'',text:'— 不從資產挑，改填下面的檔案路徑 —'}));((x&&x.files)||[]).filter(function(f){return /\.jsonl$/.test(f.path)}).forEach(function(f){dsRef.appendChild(h('option',{value:f.kind+'/'+f.name+'::'+f.path,text:f.kind+'/'+f.name+' › '+f.path+'（'+fmtB(f.bytes)+(f.readonly?'，內建':'')+'）'}))})});
+  dsRef.onchange=function(){if(dsRef.value&&!nm.value.trim())nm.value=dsRef.value.split('::')[0].replace('/','-')+'-'+new Date().toISOString().slice(0,10)};
+  [['名稱',nm],['基底模型（本機已有；離線不下載）',base],['訓練資料：從已匯入／內建的資產挑（資料匯入產生的 train.jsonl、內建資料集都在這）',dsRef],['或自己填訓練資料檔（桌面版：.jsonl 絕對路徑；網頁處理器：資產 lora/名稱）',tf],['輸出資料夾（桌面版）',od],['步數（網頁處理器）',stp],['學習率（網頁處理器）',lrI]].forEach(function(p){out.appendChild(h('label',{text:p[0]}));out.appendChild(p[1])});
+  function canRun(){return !!r.desktop||(!!r.webTrain&&bs.value==='wasm-web')}
+  var prog=h('div',{'class':'card'}),cv=h('canvas',{width:600,height:60});
+  function body2(resume){return{kind:'lora',output:mtOut(),name:nm.value.trim(),backend:bs.value,resume:resume,cfg:{base:base.value.trim(),datasetRef:dsRef.value||undefined,trainFile:dsRef.value?undefined:tf.value.trim(),outputDir:od.value.trim()||undefined,fromAsset:tf.value.trim(),steps:parseInt(stp.value,10)||100,lr:parseFloat(lrI.value)||0.001}}}
+  var bGo=h('button',{'class':'pri',text:'開始訓練',disabled:!canRun(),onclick:async function(){var x=await api('POST','/api/train/start',body2(false));if(x.ok===false){alert(x.error);return}if(x.fallback){prog.insertBefore(h('div',{'class':'warn',text:'ℹ️ '+x.fallback.note+'（原因：'+String(x.fallback.reason).slice(0,200)+'）'}),prog.children[1]||null)}lossHist=[];pollTrain(prog,cv)}});
+  var bPa=h('button',{text:'暫停（存檢查點）',disabled:!canRun(),onclick:async function(){var x=await api('POST','/api/train/pause',{});if(x.ok===false)alert(x.error||x.reason)}});
+  var bRe=h('button',{text:'續訓',disabled:!canRun(),onclick:async function(){var x=await api('POST','/api/train/start',body2(true));if(x.ok===false){alert(x.error);return}pollTrain(prog,cv)}});
+  var bSt=h('button',{'class':'dng',text:'停止',disabled:!canRun(),onclick:function(){if(confirm('停止訓練？（不存檢查點；要保留進度請用「暫停」）'))api('POST','/api/train/stop',{})}});
+  var bEx=h('button',{text:'匯出續訓檢查點 .fackpt',disabled:!r.webTrain,onclick:async function(){var x=await api('POST','/api/train/checkpoint/export',{name:nm.value.trim()});if(x.ok===false)alert(x.error)}});
+  var bIm=h('button',{text:'匯入續訓檢查點…',disabled:!r.webTrain,onclick:async function(){var x=await api('POST','/api/train/checkpoint/import',{name:nm.value.trim()||undefined});if(x.ok===false){alert(x.error);return}if(x.cancelled)return;alert('已匯入：'+x.step+' 步（產生者 '+((x.produced_by&&x.produced_by.backend)||'?')+'）。按「續訓」從這裡接著訓練。')}});
+  function refresh(){var on=canRun();[bGo,bPa,bRe,bSt].forEach(function(b){b.disabled=!on})}bs.onchange=refresh;refresh();
+  out.appendChild(h('div',{'class':'row'},[bGo,bPa,bRe,bSt]));out.appendChild(h('div',{'class':'row'},[bEx,bIm]));
+  // LLM 匯出（DESIGN §25）：LoRA 併回基底 → ONNX q8 或 GGUF Q8_0；每一步的狀態與阻礙都顯示出來（只在桌面版執行）
+  out.appendChild(h('div',{'class':'grp',text:'LLM 匯出（ONNX／GGUF）'}));
+  var lfm=h('select',{},[h('option',{value:'onnx',text:'ONNX q8（桌面版 onnxruntime 吃的格式，預設）'}),h('option',{value:'gguf',text:'GGUF Q8_0（llama.cpp）'})]);
+  var lad=h('input',{type:'text',placeholder:'LoRA adapter 資料夾的絕對路徑（PEFT：adapter_config.json＋adapter_model.safetensors）'}),lbd=h('input',{type:'text',value:'models/Qwen3-0.6B',placeholder:'基底 HF 資料夾（本機已有；離線不下載）'});
+  var lst=h('div',{'class':'card',style:'white-space:pre-line'}),ltool=h('div',{style:'font-size:12px;color:var(--mut);white-space:pre-line'});
+  out.appendChild(h('label',{text:'格式'}));out.appendChild(lfm);
+  out.appendChild(h('label',{text:'LoRA adapter 資料夾'}));out.appendChild(lad);
+  out.appendChild(h('label',{text:'基底 HF 資料夾'}));out.appendChild(lbd);
+  var lGo=h('button',{'class':'pri',text:'匯出',disabled:!r.desktop,onclick:async function(){var x=await api('POST','/api/llm/export',{format:lfm.value,adapterDir:lad.value.trim(),baseDir:lbd.value.trim()});if(x.ok===false){alert(x.error||'匯出沒有啟動');if(x.tools)ltool.textContent=JSON.stringify(x.tools);return}pollLlmExport(lst)}});
+  var lChk=h('button',{text:'檢查工具',disabled:!r.desktop,onclick:async function(){var x=await api('GET','/api/llm/tools');if(x.ok===false){ltool.textContent=x.error||'偵測失敗';return}ltool.textContent=Object.keys(x.availability||{}).map(function(k){var a=x.availability[k];return k.toUpperCase()+'：'+(a.available?'可用':'不可用（'+a.reason+'）')}).join('\n')}});
+  out.appendChild(h('div',{'class':'row'},[lGo,lChk]));out.appendChild(ltool);out.appendChild(lst);out.appendChild(h('div',{id:'fa-llm-actions','class':'row'}));
+  out.appendChild(webLlmBox());
+  if(!r.desktop)out.appendChild(h('div',{'class':'todo',text:'網頁版只能匯出設定、實際匯出在桌面版（需要 Python 與 llama.cpp）。'}));
+  if(!r.desktop&&!r.webTrain)out.appendChild(h('div',{'class':'todo',text:'這個環境沒有可用的訓練後端（沒有子行程，頁內處理器訓練也沒接上）。到「資產清單」匯出 .fatrain，拿到桌面版訓練。'}));
+  if(!r.desktop&&r.webTrain)out.appendChild(h('div',{'class':'todo',text:'網頁版用頁內處理器訓練：慢但正確；可隨時「暫停」，再「匯出續訓檢查點」帶到另一台（桌面版或另一個網頁）接著訓練。'}));
+  out.appendChild(prog);prog.appendChild(h('div',{text:'還沒有訓練。'}));prog.appendChild(cv);pollTrain(prog,cv,true)}
+ ksel.onchange=build;setMode(MODE==='adv'?'adv':'simple')};
+
+// ===== 簡單模式：訓練精靈（選目標 → 選資料 → 確認 → 開始），每一步只問一件事，預設值都填好 =====
+/* ===== 模型類型（模型類型登錄表的結果，由 app 傳入；開關「顯示半成品的功能」改變時會即時更新） ===== */
+var MTYPES=CFG.modelTypes||[],GUARDS=CFG.guards||{},MT_MISSING=!!CFG.modelTypesMissing;
+var MT_KEY='fa_train_modeltype',MT_OUT_KEY='fa_train_output';
+var MT_MEM={};
+function lsGet(k,d){try{var v=localStorage.getItem(k);if(v)return v}catch(e){}return MT_MEM[k]||d}
+function lsSet(k,v){MT_MEM[k]=v;try{localStorage.setItem(k,v)}catch(e){}}
+function mtGet(){var id=lsGet(MT_KEY,'llm');return MTYPES.filter(function(t){return t.id===id})[0]||MTYPES[0]||null}
+function mtSet(id){lsSet(MT_KEY,id);var t=MTYPES.filter(function(x){return x.id===id})[0];if(t&&!t.outputs.some(function(x){return x.id===mtOut()&&x.available})){var a=t.outputs.filter(function(x){return x.available})[0];if(a)mtOutSet(a.id)}}
+function mtOut(){return lsGet(MT_OUT_KEY,'lora')}
+function mtOutSet(o){lsSet(MT_OUT_KEY,o)}
+function mtGuard(t){var g=GUARDS[t.id]||{};var o=mtOut();var r=t.outputs.some(function(x){return x.id===o})?g[o]:null;return r||g._default||{level:'blocked',ok:false,message:'模型類型登錄表沒有接上，無法判斷這個類型能不能訓練。請重新整理工作室。'}}
+function mtWarn(t){var g=mtGuard(t);return h('div',{'class':g.level==='run'?'todo':'warn',text:(g.level==='run'?'✅ ':'⚠️ ')+g.message})}
+/* 半成品與只有設計：按「開始」不會訓練，而是把目前能做到哪一步、還缺什麼寫清楚（不悄悄失敗） */
+function mtStartBtn(t){var b=h('button',{'class':'pri',text:'▶ 開始訓練'});var msg=h('div');b.onclick=function(){msg.textContent='';msg.appendChild(h('div',{'class':'warn',text:'還沒有開始訓練。'+mtGuard(t).message}))};return h('div',{},[b,msg])}
+/* 外部訓練作業（六種型別的命令列核心）：按開始呼叫 /api/ext/start，每 2 秒讀 /api/ext/status；寫清楚預估時間與限制，失敗給原因。
+ * 欄位由 EXT_RUN 描述（步數、路徑、可留空的 Python）。路徑與格式的檢查在主行程做（studio_ext_check），這裡只顯示它的錯誤。 */
+var EXT_RUN={
+ music:{est:'處理器（CPU）約 1 分鐘（1500 步，實測 55 秒）。',steps:1500,paths:[]},
+ speech_recognition:{est:'處理器（CPU）40 步約 30 秒（實測 29 秒）。',steps:40,paths:[{k:'base',t:'dir',label:'基底模型資料夾（小型語音辨識基底）'},{k:'data',t:'file',label:'語音資料檔（data.jsonl）'}]},
+ speech:{est:'處理器（CPU）約 2 秒／步（實測 30 步 51 秒；以你的電腦為準）。',steps:30,paths:[{k:'model',t:'dir',label:'Kokoro-82M 模型資料夾（config.json、kokoro-v1_0.pth）'},{k:'voice',t:'file',label:'基底語音包（.pt）'},{k:'data',t:'dir',label:'配對資料夾（train.jsonl、heldout.jsonl）'}]},
+ audio_to_notes:{est:'處理器（CPU）300 步約 25 秒（實測 24 秒；以你的電腦為準）。只用合成資料。',steps:300,paths:[{k:'base',t:'file',label:'基底轉譜模型（nmp.onnx）'}]},
+ vision:{est:'處理器（CPU）約 1 秒／步（實測 300 步 264 秒）。只用合成的顏色與形狀圖。',steps:300,paths:[{k:'base',t:'dir',label:'基底看圖模型資料夾（SmolVLM 格式）'}]},
+ context_extend:{est:'處理器（CPU）：一步約 1 段長窗＋2 段短窗的前後向（實測時間見設計文件第 16 節，以你的電腦為準）；另加合併、匯出與核對。',steps:40,paths:[{k:'base',t:'dir',label:'基底模型資料夾（Qwen3-0.6B：config.json、model.safetensors）'},{k:'q8',t:'file',label:'基底 ONNX q8 圖（model_quantized.onnx，結構要與應用程式內的相同）'}],fields:[{k:'factor',label:'加寬倍數（2 或 4）',value:'2'},{k:'longLen',label:'長窗長度（1024 到 16384）',value:'8192'},{k:'shortLen',label:'短窗長度（256 到 4096）',value:'1024'}]},
+ llm_scratch:{est:'處理器（CPU）迷你模型：預訓練每 1000 個 token 約 26 秒、指令微調每步約 3 秒（實測，負載很高的機器；閒置時預期較快，未量測）。預設全流程約 1 小時，結果只是示範等級。專家混合約慢 1.1 倍；推理另加算術微調與強化學習（實驗用 tiny：強化學習每步約 12 秒）。步數欄位＝預訓練步數。',steps:300,paths:[{k:'corpus',t:'file',label:'語料（文字檔或資料夾；留空＝內建小語料，只夠示範）'}],fields:[{k:'arch',label:'架構（dense＝密集、moe＝專家混合、reasoning＝推理：思考＋答案再強化學習）',value:'dense'},{k:'preset',label:'模型大小（mini＝約 1 千 3 百萬參數、small＝約 2 千萬、tiny＝4 層實驗用）',value:'mini'},{k:'kvHeads',label:'鍵值頭數（8＝可給原生執行環境；其他值只輸出標準格式；留空＝8）',value:''},{k:'layers',label:'層數（1 到 28，留空＝依大小）',value:''},{k:'experts',label:'專家數（只對 moe）',value:'8'},{k:'topK',label:'每個詞元挑幾個專家（只對 moe）',value:'2'},{k:'vocab',label:'分詞器詞彙表大小',value:'4096'},{k:'batch',label:'預訓練批次',value:'4'},{k:'seq',label:'序列長度',value:'128'},{k:'sftSteps',label:'指令微調步數',value:'40'}]},
+ image:{est:'處理器（CPU）約 1 秒／步（512 解析度，實測 40 步訓練 35 秒）；只用合成圖文配對。',steps:40,paths:[{k:'base',t:'dir',label:'SDXS 基底模型資料夾（unet、vae、text_encoder、tokenizer）'}]}
+};
+var STAGE_TXT={llm_scratch:'語料清理與切分 → 訓練分詞器 → 預訓練 → 指令微調 → 匯出 ONNX（q8）→ 重新載入核對',context_extend:'長文 LoRA 微調 → 替換旋轉表與線性層、寫 ONNX q8 → 與 HF 比對'};
+function extRunPanel(t){
+ var cfg=EXT_RUN[t.id]||{est:'',steps:100,paths:[]},box=h('div',{}),st={jobId:null,timer:null},inp={};
+ var nm=h('input',{type:'text',placeholder:'輸出名稱（英數、中文、底線、連字號）',style:'width:100%'});
+ var steps=h('input',{type:'number',min:'1',value:String(cfg.steps),style:'width:140px'});
+ var py=h('input',{type:'text',placeholder:'訓練用 Python 路徑（留空＝自動）',style:'width:100%'});
+ var msg=h('div',{style:'font-size:12px;margin-top:6px'}),prog=h('div',{style:'font-size:12px;color:var(--mut);margin-top:4px;white-space:pre-line'});
+ var bGo=h('button',{'class':'pri',text:'▶ 開始訓練'}),bStop=h('button',{text:'停止',disabled:true});
+ box.appendChild(h('div',{style:'font-size:12px;margin-top:6px',text:'預估時間：'+cfg.est}));
+ if(STAGE_TXT[t.id])box.appendChild(h('div',{style:'font-size:12px;margin-top:4px',text:'流程：'+STAGE_TXT[t.id]}));
+ box.appendChild(h('div',{style:'margin-top:6px'},[h('button',{text:'← 改回一般訓練（語言模型）',onclick:function(){mtSet('llm');refresh('train')}})]));
+ box.appendChild(h('label',{text:'輸出名稱'}));box.appendChild(nm);
+ box.appendChild(h('label',{text:'訓練步數'}));box.appendChild(steps);
+ cfg.paths.forEach(function(pd){var i=h('input',{type:'text',placeholder:pd.t==='dir'?'資料夾完整路徑':'檔案完整路徑',style:'width:100%'});inp[pd.k]=i;box.appendChild(h('label',{text:pd.label}));box.appendChild(i)});
+ var fld={};(cfg.fields||[]).forEach(function(fd){var i=h('input',{type:'text',value:fd.value,style:'width:100%'});fld[fd.k]=i;box.appendChild(h('label',{text:fd.label}));box.appendChild(i)});
+ box.appendChild(h('label',{text:'Python（進階，留空＝自動）'}));box.appendChild(py);
+ box.appendChild(h('div',{'class':'row',style:'gap:6px;margin-top:6px'},[bGo,bStop]));
+ box.appendChild(msg);box.appendChild(prog);
+ function stopPoll(){if(st.timer){clearInterval(st.timer);st.timer=null}}
+ async function poll(){
+  var s=await api('GET','/api/ext/status?jobId='+encodeURIComponent(st.jobId||''));
+  if(!s||s.ok===false){stopPoll();msg.textContent='讀取狀態失敗：'+((s&&s.error)||'');bGo.disabled=false;bStop.disabled=true;return}
+  if(s.state==='running'){var cur=(s.steps||[]).filter(function(x){return x.state==='running'})[0];prog.textContent=(s.steps||[]).map(function(x){return (x.state==='done'?'✓ ':x.state==='running'?'▶ ':'○ ')+x.label}).join(' → ')+'\n執行中：'+(cur?cur.label:'')+'；步數 '+(s.step||0)+'；損失 '+(s.loss==null?'—':Number(s.loss).toFixed(4))+'；已跑 '+Math.round((s.elapsedMs||0)/1000)+' 秒';return}
+  stopPoll();bGo.disabled=false;bStop.disabled=true;prog.textContent='';
+  if(s.state==='finished')msg.textContent='完成。輸出在：'+(s.outDir||'')+'（還沒收進工作室資產）';
+  else if(s.state==='stopped')msg.textContent='已停止：'+(s.message||'');
+  else msg.textContent='失敗：'+(s.message||'未知原因');
+ }
+ bGo.onclick=async function(){try{
+  msg.textContent='';var gd=mtGuard(t);if(gd&&gd.ok===false){msg.textContent='目前選的輸出不能用：'+(gd.message||'請改選其他輸出。');return}
+  var paths={};cfg.paths.forEach(function(pd){var v=inp[pd.k].value.trim();if(v||!pd.optional)paths[pd.k]=v;if(!v&&pd.k==='corpus')delete paths[pd.k]});
+  var prm={steps:Number(steps.value)};Object.keys(fld).forEach(function(k){var v=fld[k].value.trim();if(v==='')return;prm[k]=(k==='preset'||k==='arch')?v:Number(v)});
+  var body={type:t.id,output:mtOut(),name:nm.value.trim(),params:prm,paths:paths};if(py.value.trim())body.python=py.value.trim();
+  var x=await api('POST','/api/ext/start',body);if(x.ok===false){msg.textContent=String(x.error||'沒有啟動');return}
+  st.jobId=x.jobId;bGo.disabled=true;bStop.disabled=false;msg.textContent='已開始。'+(x.limitsNote||'');st.timer=setInterval(poll,2000)}catch(e){msg.textContent='開始失敗（'+t.id+'）：'+((e&&e.message)||e)+'（請確認工作室的桌面版橋接可用）'}};
+ bStop.onclick=async function(){await api('POST','/api/ext/stop',{jobId:st.jobId});msg.textContent='要求停止中…'};
+ return box}
+function modelTypePanel(onChange){
+ var box=h('div',{'class':'card',style:'margin-bottom:8px'});
+ if(MT_MISSING||!MTYPES.length){box.appendChild(h('div',{'class':'warn',text:'模型類型登錄表沒有接上，下面只能用既有的訓練。請重新整理工作室。'}));return box}
+ var cur=mtGet();
+ var sel=h('select',{style:'width:100%'},MTYPES.map(function(t){return h('option',{value:t.id,text:t.label})}));if(cur)sel.value=cur.id;
+ sel.onchange=function(){mtSet(sel.value);onChange()};
+ box.appendChild(h('label',{text:'模型類型（先選你要做哪一種模型）'}));box.appendChild(sel);
+ if(!cur)return box;
+ var head=h('div',{style:'margin-top:8px'},[h('b',{text:cur.name}),h('span',{'class':'badge '+(cur.status==='done'?'ok':'wn'),text:cur.status==='done'?'已完成可用':cur.badge}) ]);box.appendChild(head);
+ box.appendChild(h('div',{style:'font-size:12px;color:var(--mut);margin-top:2px',text:cur.summary}));
+ box.appendChild(h('div',{style:'font-size:12px;margin-top:6px',text:'資料來源：'+(cur.sources.length?cur.sources.join('；'):'這一種目前沒有可用的資料來源。')}));
+ box.appendChild(h('div',{style:'font-size:12px;margin-top:2px',text:'後端：'+(cur.backends.length?cur.backends.map(function(b){return b.label}).join('；'):'目前沒有可用的後端（還沒有訓練核心）。')}));
+ var outs=h('div',{style:'margin-top:6px'});outs.appendChild(h('div',{style:'font-size:12px;color:var(--mut)',text:'輸出（LoRA 小檔可以疊在基底上；完整模型是併回基底後匯出）：'}));
+ var row=h('div',{'class':'row',style:'gap:6px'});
+ cur.outputs.forEach(function(o){var on=mtOut()===o.id&&o.available;
+  if(cur.outputs.length<2){row.appendChild(h('span',{'class':'badge ok',text:o.label}));return}
+  row.appendChild(h('button',{'class':on?'pri':'',text:(on?'✅ ':'')+o.label,disabled:!o.available,title:o.available?'':o.reason,onclick:function(){mtOutSet(o.id);onChange()}}))});
+ outs.appendChild(row);
+ cur.outputs.forEach(function(o){if(!o.available)outs.appendChild(h('div',{style:'font-size:12px;color:var(--mut)',text:'• '+o.label+'：'+o.reason}));else if(o.note&&cur.outputs.length>1)outs.appendChild(h('div',{style:'font-size:12px;color:var(--mut)',text:'• '+o.label+'：'+o.note}))});
+ box.appendChild(outs);
+ if(cur.gap)box.appendChild(h('div',{'class':'todo',style:'margin-top:6px;font-size:12px',text:cur.gap}));
+ box.appendChild(mtWarn(cur));
+ return box}
+function trainWizard(host){
+ var GOALS=[
+  ['lora','🧠 訓練語言模型（LoRA）','讓內建的小模型學會你的資料。需要一個 .jsonl 資料集。','需要資料集'],
+  ['blockly','🧩 積木課程','用題目資產窮舉＋判題，收成一套課。','需要題目資產'],
+  ['matrix','🔢 矩陣層','用題目資產擬合矩陣運算的範式。','需要題目資產'],
+  ['uml','📐 UML 設計','用「情境→設計」配對補強決策表與詞彙。','需要情境配對資產'],
+  ['colu','🎯 CoLU 排名','用目前的「採用／退回」回饋重訓排名模型。','不用挑資料'],
+  ['trainer','🎓 離線訓練器','把重複成功的做法升格成技能。','不用挑資料']];
+ var W=host._w||(host._w={step:0,intent:'',kind:'lora',data:'',name:'',files:null,src:'asset'});
+ function wantFile(k){return k==='uml'?'data/pairs.jsonl':(k==='lora'?null:'data/tasks.jsonl')}
+ function needsData(k){return k!=='colu'&&k!=='trainer'}
+ function steps(){if(W.intent==='update')return ['想做什麼','挑資產','要做什麼','開始'];return needsData(W.kind)?['想做什麼','目標','資料','確認','開始']:['想做什麼','目標','確認','開始']}
+ function bar(){var st=steps(),cur=W.step;return h('div',{'class':'row',style:'gap:6px'},st.map(function(t,i){return h('span',{'class':'badge'+(i===cur?' ok':''),text:(i+1)+'. '+t})}))}
+ function nav(back,next,nextText){var r=h('div',{'class':'row'},[]);if(back)r.appendChild(h('button',{text:'← 上一步',onclick:back}));if(next)r.appendChild(h('button',{'class':'pri',text:nextText||'下一步 →',onclick:next}));return r}
+ function go(d){W.step=Math.max(0,W.step+d);draw()}
+ function stepName(){return steps()[W.step]}
+ function draw(){var t0=Date.now();drawInner().catch(function(e){host.appendChild(reason('訓練精靈出錯（耗時 '+(Date.now()-t0)+' 毫秒）：'+((e&&e.message)||e)))})}
+ async function drawInner(){host.textContent='';var mcur=mtGet();if(mcur&&mcur.goal==='lora'&&W.kind!=='lora'){W.kind='lora';W.step=0}if(mcur&&EXT_RUN[mcur.id]){host.appendChild(mtWarn(mcur));host.appendChild(extRunPanel(mcur));return}
+ if(mcur&&mcur.status!=='done'){host.appendChild(mtWarn(mcur));host.appendChild(mtStartBtn(mcur));host.appendChild(h('div',{style:'color:var(--mut);font-size:12px',text:'要改訓練哪一種模型，請在上面的「模型類型」重新選。'}));return}host.appendChild(bar());var sn=stepName();
+  if(sn==='想做什麼'){host.appendChild(h('b',{text:'你想做什麼？'}));
+   [['train','🏋 訓練','用資料訓練出新的成果（語言模型、積木課、矩陣層、UML、CoLU…）'],['update','🔄 更新資產','已經有一份資產：用新資料再訓練、補資料、或重新評量']].forEach(function(g){var on=W.intent===g[0];host.appendChild(h('div',{'class':'card',style:'cursor:pointer;'+(on?'border:2px solid var(--ok)':''),onclick:function(){W.intent=g[0];W.data='';W.name='';draw()}},[h('b',{text:(on?'✅ ':'')+g[1]}),h('div',{style:'color:var(--mut);font-size:12px',text:g[2]})]))});
+   [['llm_scratch','🧱 建立語言模型（從零開始）','從你的文字語料整個建一顆小模型：分詞器、預訓練、指令微調、匯出 ONNX（處理器；跑完全流程約 1 小時，結果只是示範等級）'],['context_extend','📏 加長上下文（語言模型）','把語言模型的上下文加寬為 2 或 4 倍，用長文微調後輸出新的完整模型（處理器）']].forEach(function(g){host.appendChild(h('div',{'class':'card',style:'cursor:pointer',onclick:function(){mtSet(g[0]);refresh('train')}},[h('b',{text:g[1]}),h('div',{style:'color:var(--mut);font-size:12px',text:g[2]})]))});
+  host.appendChild(nav(null,W.intent?function(){go(1)}:null));if(!W.intent)host.appendChild(h('div',{style:'color:var(--mut);font-size:12px',text:'先點選一個才能下一步。'}));return}
+  if(sn==='挑資產'){host.appendChild(h('b',{text:'要更新哪一份資產？'}));var bx=h('div',{text:'載入中…'});host.appendChild(bx);var ra=await api('GET','/api/assets');bx.textContent='';var any=false;
+   Object.keys((ra&&ra.groups)||{}).forEach(function(k){var g=ra.groups[k];(g.items||[]).filter(function(it){return it.origin!=='builtin'}).forEach(function(it){any=true;var on=W.data===it.kind+'/'+it.name;bx.appendChild(h('div',{'class':'card',style:'cursor:pointer;'+(on?'border:2px solid var(--ok)':''),onclick:function(){W.kind=it.kind;W.data=it.kind+'/'+it.name;W.name=it.name;draw()}},[h('b',{text:(on?'✅ ':'')+it.kind+'/'+it.name}),h('span',{'class':'badge',text:g.label||it.kind})]))})});
+   if(!any)bx.appendChild(h('div',{'class':'warn',text:'你還沒有自己的資產（內建的唯讀，不能更新）。先選「訓練」做出第一份。'}));
+   host.appendChild(nav(function(){go(-1)},W.data?function(){go(1)}:null));return}
+  if(sn==='要做什麼'){host.appendChild(h('b',{text:'對 '+W.data+' 要做什麼？'}));var res=h('div',{style:'font-size:13px;margin-top:8px'});
+   var sym=['blockly','matrix','uml','colu','trainer'].indexOf(W.kind)>=0;
+   host.appendChild(h('div',{'class':'card',style:'cursor:pointer',onclick:function(){setL(Lay.activate(L,'ingest'));res.textContent='已切到左邊的「資料匯入」：把新的檔案／網頁／文字匯入後存回這份資產。做好再回來。'}},[h('b',{text:'➕ 補充資料'}),h('div',{style:'color:var(--mut);font-size:12px',text:'到「資料匯入」加入新資料'})]));
+   if(sym)host.appendChild(h('div',{'class':'card',style:'cursor:pointer',onclick:function(){W.step=steps().indexOf('開始');draw()}},[h('b',{text:'🔁 再訓練一次'}),h('div',{style:'color:var(--mut);font-size:12px',text:'用這份資產現有的資料重新訓練，成果存回同名資產'})]));
+   if(['blockly','matrix','uml','colu'].indexOf(W.kind)>=0)host.appendChild(h('div',{'class':'card',style:'cursor:pointer',onclick:async function(){res.textContent='評量中…';var y=await api('POST','/api/eval/run',{kind:W.kind,fromAsset:(W.kind==='colu')?undefined:W.data});res.textContent=y.ok===false?('評量失敗：'+y.error):('評量：'+y.summary.ran+'／'+y.summary.groups+' 組有跑，退步 '+y.summary.regressed+'，未過門檻 '+y.summary.belowGate+'　'+(y.summary.releaseOk?'✅ 可上線':'⛔ 不可上線')+'（細節在「評量」分頁）')}},[h('b',{text:'📊 重新評量'}),h('div',{style:'color:var(--mut);font-size:12px',text:'跑一次評量，看有沒有退步'})]));
+   host.appendChild(res);host.appendChild(nav(function(){go(-1)},null));return}
+  if(sn==='目標'){host.appendChild(h('b',{text:'你想訓練什麼？'}));GOALS.forEach(function(g){var on=W.kind===g[0];host.appendChild(h('div',{'class':'card',style:'cursor:pointer;'+(on?'border:2px solid var(--ok)':''),onclick:function(){if(W.kind!==g[0]){W.kind=g[0];W.data='';W.name=''}draw()}},[h('b',{text:(on?'✅ ':'')+g[1]}),h('div',{style:'color:var(--mut);font-size:12px',text:g[2]+'（'+g[3]+'）'})]))});host.appendChild(nav(null,function(){go(1)}));return}
+  if(sn==='資料'){host.appendChild(h('b',{text:'訓練的資料從哪裡來？'}));
+   host.appendChild(h('div',{'class':'row'},[h('button',{'class':W.src==='asset'?'pri':'',text:'📦 已匯入／內建的資產',onclick:function(){W.src='asset';draw()}}),h('button',{'class':W.src==='new'?'pri':'',text:'🆕 新的資料（檔案、網頁、文字）',onclick:function(){W.src='new';draw()}})]));
+   if(W.src==='new'){host.appendChild(h('div',{'class':'card'},[h('div',{text:'新資料要先匯入：到「資料匯入」把檔案、網頁或文字放進來，它會整理成可訓練的資料集並存成資產。'}),h('div',{'class':'row'},[h('button',{'class':'pri',text:'前往「資料匯入」',onclick:function(){setL(Lay.activate(L,'ingest'))}}),h('button',{text:'我匯入好了，回來挑',onclick:function(){W.files=null;W.src='asset';draw()}})])]));host.appendChild(nav(function(){go(-1)},null));return}
+   var box=h('div',{text:'載入中…'});host.appendChild(box);
+   var x=W.files||(W.files=await api('GET','/api/datasets'));box.textContent='';var want=wantFile(W.kind);
+   var list=((x&&x.files)||[]).filter(function(f){return want?f.path===want:/\.jsonl$/.test(f.path)});
+   if(!list.length){box.appendChild(h('div',{'class':'warn',text:'目前沒有可用的資料。請先到左邊的「資料匯入」把你的檔案／網頁／文字匯入，或到「資產清單」匯入 .fatrain；做好後按下面「重新整理」。'+(want?'（這種訓練需要題目資料，檔名要是 '+want+'）':'（這種訓練需要一份 .jsonl 資料集）')}));host.appendChild(h('button',{text:'重新整理',onclick:function(){W.files=null;draw()}}))}
+   else list.forEach(function(f){var v=f.kind+'/'+f.name+(want?'':'::'+f.path),on=W.data===v;box.appendChild(h('div',{'class':'card',style:'cursor:pointer;'+(on?'border:2px solid var(--ok)':''),onclick:function(){W.data=v;if(!W.name)W.name=f.kind+'-'+f.name+'-'+new Date().toISOString().slice(0,10);draw()}},[h('b',{text:(on?'✅ ':'')+f.kind+'/'+f.name+(want?'':' › '+f.path)}),h('span',{'class':'badge',text:fmtB(f.bytes)+(f.readonly?'・內建':'')})]))});
+   host.appendChild(nav(function(){go(-1)},W.data?function(){go(1)}:null));if(!W.data&&list.length)host.appendChild(h('div',{style:'color:var(--mut);font-size:12px',text:'先點選一份資料才能下一步。'}));return}
+  if(sn==='確認'){host.appendChild(h('b',{text:'確認一下，然後開始'}));if(!W.name)W.name=W.kind+'-'+new Date().toISOString().slice(0,10);
+   var nm=h('input',{type:'text',value:W.name,oninput:function(){W.name=nm.value}});
+   var info=h('div',{style:'font-size:13px',text:'訓練：'+(GOALS.filter(function(g){return g[0]===W.kind})[0][1])+(needsData(W.kind)?'　資料：'+W.data:'')+(W.kind==='lora'?'　輸出：'+(mtOut()==='full'?'完整模型（訓練後到進階模式的匯出區併回基底）':'LoRA 小檔（疊在基底上）'):'')});
+   host.appendChild(info);host.appendChild(h('label',{text:'給這次訓練取個名字（成果會用這個名字存）'}));host.appendChild(nm);
+   var env=h('div',{style:'font-size:12px;color:var(--mut)',text:W.kind==='lora'?'檢查運算環境…':'這一種只用處理器，不需要安裝任何東西。'});host.appendChild(env);
+   if(W.kind==='lora'){var r=await api('GET','/api/backends?kind=lora');var ok=r&&r.backends&&r.backends.some(function(b){return b.id==='cpu-py'&&b.available}),web=r&&r.backends&&r.backends.some(function(b){return b.id==='wasm-web'&&b.available});
+    env.textContent=ok?'✅ 會用你電腦上的 Python 訓練（快）。':(web?'ℹ️ 沒有可用的 Python 環境，會自動改用網頁處理器（慢但正確，可暫停匯出）。想要快，請到「進階模式」看安裝指令。':'⚠️ 目前沒有可用的訓練環境。請切到「進階模式」看安裝說明，或到「資產清單」匯出 .fatrain 到別台訓練。')}
+   host.appendChild(h('div',{style:'color:var(--mut);font-size:12px',text:'其他參數（步數、學習率、核心數、輸出資料夾…）都用建議值；要自己調請切到「進階模式」。'}));
+   host.appendChild(nav(function(){go(-1)},function(){if(!W.name.trim()){alert('請取個名字');return}go(1)},'▶ 開始訓練'));return}
+  // 開始
+  var hd=h('b',{text:'訓練進行中'});host.appendChild(hd);var st=h('div',{text:'啟動中…'}),pg=h('progress',{max:'100',value:'0',style:'width:100%'}),lg=h('pre',{style:'max-height:160px;overflow:auto'}),cv=h('canvas',{width:600,height:60}),prog=h('div',{'class':'card'});prog.appendChild(h('div',{text:''}));prog.appendChild(cv);
+  var bP=h('button',{text:'暫停'}),bR=h('button',{text:'繼續',disabled:true}),bX=h('button',{'class':'dng',text:'停止'}),bN=h('button',{text:'再訓練一個',onclick:function(){W.step=0;W.data='';W.name='';draw()}});
+  host.appendChild(st);
+  if(W.kind==='lora'){host.appendChild(prog);var lrow=h('div',{'class':'row'},[bP,bX,bN]);host.appendChild(lrow);
+   var body0={kind:'lora',output:mtOut(),name:W.name.trim(),backend:'auto',cfg:{datasetRef:W.data||undefined,steps:100,lr:0.001}};var x0=await api('POST','/api/train/start',body0);
+   if(x0.ok===false){hd.textContent='沒辦法開始';prog.remove();lrow.remove();st.textContent='';host.insertBefore(h('div',{'class':'warn',text:'沒辦法開始：'+x0.error}),st);return}
+   st.textContent=(x0.fallback?'ℹ️ '+x0.fallback.note:'已開始。')+'　成果會存成名字「'+W.name+'」。';lossHist=[];pollTrain(prog,cv);
+   bP.onclick=async function(){var y=await api('POST','/api/train/pause',{});if(y.ok===false)alert(y.error||y.reason);else st.textContent='已暫停並存檢查點；到「進階模式」按「續訓」可接著練。'};
+   bX.onclick=function(){if(confirm('停止訓練？（不存檢查點；要保留進度請用「暫停」）'))api('POST','/api/train/stop',{})};return}
+  var nrow=h('div',{'class':'row'},[bP,bR,bX,bN]);host.appendChild(pg);host.appendChild(lg);host.appendChild(nrow);
+  var x1=await api('POST','/api/train/start',{kind:W.kind,name:W.name.trim(),fromAsset:needsData(W.kind)?W.data:undefined,cfg:{}});
+  if(x1.ok===false){hd.textContent='沒辦法開始';pg.remove();lg.remove();nrow.remove();st.textContent='';host.insertBefore(h('div',{'class':'warn',text:'沒辦法開始：'+x1.error}),st);return}
+  async function poll(){clearTimeout(poll.t);if(!host.isConnected||stepName()!=='開始')return;var r=await api('GET','/api/train/sym-status');if(r.ok===false)return;pg.value=r.pct;st.textContent=(STZH[r.state]||r.state)+'　'+r.done+'／'+r.total+(r.current?'　'+r.current:'')+(r.error?'　錯誤：'+r.error:'');lg.textContent=(r.log||[]).map(function(l){return l.text}).join('\n');bP.disabled=r.state!=='running';bR.disabled=r.state!=='paused';bX.disabled=!(r.state==='running'||r.state==='paused');
+   if(r.state==='finished'){st.textContent+='　✅ 完成，已存成資產 '+((r.result&&r.result.saved)||[]).join('、');refresh('assets')}
+   if(r.state==='running'||r.state==='finishing'||r.state==='paused')poll.t=setTimeout(poll,600)}
+  bP.onclick=async function(){await api('POST','/api/train/sym-pause',{});poll()};bR.onclick=async function(){await api('POST','/api/train/sym-resume',{});poll()};bX.onclick=async function(){if(confirm('停止？'))await api('POST','/api/train/sym-stop',{});poll()};poll()}
+ draw()}
+function webLlmBox(){
+ var box=h('div',{'class':'card'});
+ box.appendChild(h('div',{text:'網頁版模型（ONNX q8，頁內 onnxruntime-web 推論；GGUF 不在這裡）'}));
+ var sel=h('select',{}),info=h('div',{style:'font-size:12px;color:var(--mut);white-space:pre-line'});
+ var prm=h('textarea',{rows:'3',placeholder:'輸入提示（純文字，直接編碼；不套 chat template）'}),mx=h('input',{type:'number',value:'16',min:'1',max:'64'});
+ var outp=h('pre',{style:'white-space:pre-wrap'});
+ async function reload(){var r=await api('GET','/api/llm/web/models');sel.textContent='';if(r.ok===false){info.textContent=r.error||'讀取失敗';return}
+  if(!(r.models||[]).length)info.textContent='還沒有 llm 資產。先匯出並「登錄成 LLM 資產」。';
+  (r.models||[]).forEach(function(m){var o=h('option',{value:m.name,text:m.name+'（'+m.format+' '+m.quant+'，'+fmtB(m.bytes)+'）'+(m.ready?'':' — 不可用：'+m.reason)});if(!m.ready)o.disabled=true;sel.appendChild(o)});
+  info.textContent=r.ortAvailable?'推論時才從 CDN 載入 onnxruntime-web 1.22.0。':'這個環境沒有頁內推論（onnxruntime-web 未注入）。';}
+ var go=h('button',{'class':'pri',text:'生成',onclick:async function(){outp.textContent='生成中…';var x=await api('POST','/api/llm/web/generate',{name:sel.value,prompt:prm.value,maxNew:Number(mx.value)});outp.textContent=x.ok===false?x.error:(x.text+'\n\n（'+x.tokens.length+' token，'+x.stoppedBy+'，載入 '+x.loadMs+' ms，生成 '+x.genMs+' ms）')}});
+ box.appendChild(h('div',{'class':'row'},[sel,h('button',{text:'重新整理',onclick:reload})]));box.appendChild(info);box.appendChild(prm);
+ box.appendChild(h('div',{'class':'row'},[h('label',{text:'最多 token'}),mx,go]));box.appendChild(outp);reload();return box;
+}
+var llmLastJob=null;
+async function pollLlmExport(box){clearTimeout(pollLlmExport.t);var r=await api('GET','/api/llm/export/status');box.textContent='';
+ var act=document.getElementById('fa-llm-actions');if(act)act.textContent='';
+ if(r.ok===false){box.textContent=r.error||'讀取失敗';return}
+ if(r.state==='idle'){box.textContent='還沒有匯出。';return}
+ llmLastJob=r;
+ var stateName={running:'執行中…',finished:'完成',failed:'失敗',paused:'已暫停（已完成的步驟保留，可續跑）',cancelled:'已取消（已完成的步驟保留，可續跑）'}[r.state]||r.state;
+ box.textContent='狀態：'+stateName+(r.outDir?'\n輸出資料夾：'+r.outDir:'');
+ if(r.steps)r.steps.forEach(function(s){box.textContent+='\n'+s.state+'　'+s.label+(s.error?'　→ '+s.error:'')});
+ else (r.events||[]).forEach(function(e){if(e.type==='step-start')box.textContent+='\n開始：'+e.label});
+ if(act){
+  if(r.state==='running'){act.appendChild(h('button',{text:'暫停（保留進度）',onclick:async function(){var x=await api('POST','/api/llm/export/pause',{jobId:r.jobId});if(x.ok===false)alert(x.error)}}));
+   act.appendChild(h('button',{'class':'dng',text:'取消',onclick:async function(){if(confirm('取消匯出？已完成的步驟會保留，可以之後續跑。'))await api('POST','/api/llm/export/cancel',{jobId:r.jobId})}}))}
+  if(r.state==='paused'||r.state==='cancelled'||r.state==='failed'){act.appendChild(h('button',{text:'續跑',onclick:async function(){var x=await api('POST','/api/llm/export/resume',{jobId:r.jobId,workDir:r.workDir});if(x.ok===false){alert(x.error);return}pollLlmExport(box)}}))}
+  if(r.state==='finished'){var nmI=h('input',{type:'text',placeholder:'資產名稱（留空自動取名）'});act.appendChild(nmI);
+   act.appendChild(h('button',{'class':'pri',text:'登錄成 LLM 資產',onclick:async function(){var x=await api('POST','/api/llm/export/register',{jobId:r.jobId,name:nmI.value.trim()||undefined});if(x.ok===false){alert(x.error);return}alert('已登錄為 llm/'+x.name+'（到「資產」分頁查看）'+(x.warning?'\n'+x.warning:''))}}));
+   if(r.format!=='gguf'){act.appendChild(h('button',{text:'設為離線模型（桌面版）',onclick:async function(){var nm2=nmI.value.trim();if(!nm2){alert('先登錄成資產（填名稱）後再設為離線模型');return}var x=await api('POST','/api/llm/use',{name:nm2});if(x.ok===false){alert(x.error);return}alert('離線模型已改為 llm/'+nm2+'。重新啟動離線模型後生效。')}}))}
+  }
+ }
+ if(r.state==='running')pollLlmExport.t=setTimeout(function(){pollLlmExport(box)},2000);
+}
+/* 協作開關（實驗）：偏好由 /api/hetero/coop 讀寫；無 cudaweb 時停用並顯示原因 */
+function coopPanel(out){
+  var box=h('div',{style:'margin-top:6px'});out.appendChild(h('div',{'class':'grp',text:'協作（實驗功能，預設關）'}));out.appendChild(box);
+  async function load(){box.textContent='';var x=await api('GET','/api/hetero/coop');if(!x||x.ok===false){box.appendChild(h('div',{'class':'warn',text:(x&&x.error)||'讀取協作設定失敗'}));return}
+    var p=x.prefs;var can=!!(x.canEnable&&x.canEnable.ok);
+    var cb=h('input',{type:'checkbox',disabled:!can});cb.checked=!!p.enabled&&can;
+    var md=h('select',{});[['fixed','固定比例'],['auto','自動（依實測）']].forEach(function(m){md.appendChild(h('option',{value:m[0],text:m[1]}))});md.value=p.mode;
+    var sh=h('input',{type:'number',min:String(x.shareRange[0]),max:String(x.shareRange[1]),step:'0.05',style:'width:80px'});sh.value=String(p.cudawebShare);
+    var msg=h('div',{style:'color:var(--mut);font-size:12px'});
+    box.appendChild(h('div',{style:'font-size:12px;color:var(--mut)',text:x.note}));
+    if(!can)box.appendChild(h('div',{'class':'warn',text:'無法開啟協作：'+((x.canEnable&&x.canEnable.reason)||'cudaweb 不可用')}));
+    async function save(){var r=await api('POST','/api/hetero/coop',{enabled:cb.checked,mode:md.value,cudawebShare:parseFloat(sh.value)});if(r.ok===false){msg.textContent=r.error||'儲存失敗';cb.checked=false;return}msg.textContent='已儲存（'+(r.prefs.enabled?'協作開':'協作關')+'，cudaweb 比例 '+r.prefs.cudawebShare+'）'}
+    cb.onchange=save;md.onchange=save;sh.onchange=save;
+    box.appendChild(h('div',{'class':'row'},[h('span',{text:'開啟協作'}),cb]));
+    box.appendChild(h('div',{'class':'row'},[h('span',{text:'模式'}),md]));
+    box.appendChild(h('div',{'class':'row'},[h('span',{text:'cudaweb 比例（'+x.shareRange[0]+'–'+x.shareRange[1]+'）'}),sh]));
+    box.appendChild(msg);}
+  load();
+}
+/* 全參數（llm_full）：後端選單含「自動」；顯示自動選擇的結果（選了誰、各後端試跑步時、原因、是否來自快取） */
+function coopNoteText(prefs,canEnable){var on=!!(prefs&&prefs.enabled);var t=on?'協作：已開啟（偏好；本次開始時會帶入）':'協作：已關閉（預設關；開啟請用上方的協作面板）';if(canEnable&&canEnable.ok===false)t+='；cudaweb 不可用：'+(canEnable.reason||'原因未知');return t}
+function llmFullPanel(out){
+  var box=h('div',{style:'margin-top:6px'});out.appendChild(h('div',{'class':'grp',text:'全參數訓練（llm_full）'}));out.appendChild(box);
+  var nm=h('input',{type:'text',placeholder:'名稱',style:'width:160px'});
+  var st=h('input',{type:'number',min:'1',value:'5',style:'width:80px'});
+  var tx=h('textarea',{rows:'3',placeholder:'每行一筆 {"text":"…"} 或 {"messages":[…]}',style:'width:100%'});
+  /* 預設維持 cudaweb（與既有行為相同）；「自動」只是可選項，驗證完成前不作為預設 */
+  var bs=h('select',{});[['cudaweb','cudaweb（GPU，預設）'],['cpu-py','cpu-py（處理器）'],['auto','自動（依實測步時，實驗）']].forEach(function(m){bs.appendChild(h('option',{value:m[0],text:m[1]}))});bs.value='cudaweb';
+  var out2=h('div',{style:'font-size:12px;margin-top:4px'});
+  var cb=h('input',{type:'checkbox'}),cbNote=h('div',{style:'font-size:12px;color:var(--mut)',text:'協作：讀取中…'});
+  var go=h('button',{text:'開始訓練',onclick:async function(){var r=await api('POST','/api/llmfull/start',{name:nm.value.trim(),backend:bs.value,steps:parseInt(st.value,10),trainText:tx.value,coop:{enabled:cb.checked,batch:4}});if(r.ok===false){out2.textContent=r.error||'開始失敗';return}out2.textContent='已開始（後端：'+r.backend+'）';poll()}});
+  box.appendChild(h('div',{'class':'row'},[h('span',{text:'名稱'}),nm]));
+  box.appendChild(h('div',{'class':'row'},[h('span',{text:'後端'}),bs]));
+  box.appendChild(h('div',{'class':'row'},[h('label',{},[cb,h('span',{text:' 協作（cudaweb＋cpu-py；預設關）'})]),cbNote]));
+  /* 協作狀態與 409 原因：開面板時讀偏好與 cudaweb 是否可用（canEnable.reason） */
+  api('GET','/api/hetero/coop').then(function(x){if(!x||x.ok===false){cbNote.textContent=(x&&x.error)||'協作狀態讀取失敗';return}cb.checked=!!(x.prefs&&x.prefs.enabled);cbNote.textContent=coopNoteText(x.prefs,x.canEnable)});
+  box.appendChild(h('div',{'class':'row'},[h('span',{text:'步數'}),st]));
+  box.appendChild(tx);box.appendChild(h('div',{'class':'row'},[go]));box.appendChild(out2);
+  /* 每步損失與毫秒（/api/llmfull/status 的 records：{step, loss, ms}） */
+  function recText(rs){if(!rs||!rs.length)return '';return rs.map(function(r){return '第 '+r.step+' 步：損失 '+(typeof r.loss==='number'?r.loss.toFixed(4):'—')+'，'+(typeof r.ms==='number'?r.ms.toFixed(1):'—')+' ms'}).join('\n')}
+  function selText(s){if(!s)return '';var t=[];var mode=s.mode==='auto'?'自動':'手動';t.push('模式：'+mode+'；選擇：'+s.backend+(s.cached?'（快取）':''));
+    if(s.trials){var k=s.trials;Object.keys(k).forEach(function(n){var tr=k[n];t.push((n==='cudaweb'?'cudaweb':'cpu-py')+'：'+(tr.ok?'中位數 '+Math.round(tr.ms*10)/10+' ms（樣本 '+(tr.samples||[]).map(function(v){return Math.round(v)}).join('、')+'）':'失敗：'+tr.reason))})}
+    t.push('原因：'+(s.reason||''));return t.join('\n')}
+  var timer=null;
+  async function poll(){clearTimeout(timer);var s=await api('GET','/api/llmfull/status');if(!s||s.ok===false)return;
+    out2.textContent=(s.state==='selecting'?'正在試跑選後端…':(s.state==='running'?'訓練中（'+(s.records||[]).length+' 步）':'狀態：'+s.state+(s.error?'（'+s.error+'）':'')))+'\n'+selText(s.selection)+(recText(s.records||[])?'\n'+recText(s.records||[]):'');
+    if(s.state==='selecting'||s.state==='running')timer=setTimeout(poll,1500);}
+  poll();
+}
+async function pollBench(tb,bStart,bStop){bStart.disabled=true;bStop.disabled=false;clearTimeout(pollBench.t);
+ var r=await api('GET','/api/bench/status');tb.textContent='';if(r.ok===false){tb.appendChild(reason(r.error));bStart.disabled=false;bStop.disabled=true;return}
+ var t=h('table',{},[h('tr',{},['後端','狀態','token/秒','步時間 p50／p95','峰值記憶體','數值一致性','說明'].map(function(x){return h('th',{text:x})}))]);
+ r.rows.forEach(function(w){var x=w.result||{},nc=x.numericCheck;t.appendChild(h('tr',{},[h('td',{text:w.id}),h('td',{text:{pending:'等待',running:'執行中…',skipped:'略過',passed:'通過',failed:'未通過',aborted:'已中斷'}[w.state]||w.state}),h('td',{text:x.tokPerSec?x.tokPerSec.toFixed(1):'—'}),h('td',{text:x.stepMsP50?Math.round(x.stepMsP50)+'／'+Math.round(x.stepMsP95)+' ms':'—'}),h('td',{text:x.peakMemBytes?fmtB(x.peakMemBytes):'—'}),h('td',{text:nc?(nc.pass?'通過':'失敗：'+(nc.failed||[]).join('、')):'—'}),h('td',{text:w.reason||x.reason||''})]))});
+ tb.appendChild(t);tb.appendChild(h('div',{style:'color:var(--mut);font-size:12px',text:'狀態：'+(STZH[r.state]||r.state)+'　用時 '+Math.round(r.elapsedMs/1000)+' 秒'}));
+ if(r.state==='running')pollBench.t=setTimeout(function(){pollBench(tb,bStart,bStop)},1500);else{bStart.disabled=false;bStop.disabled=true}}
+function symTrain(out,kind){
+ var NEEDS={blockly:'題目資產（data/tasks.jsonl：{id,statement,solution,tests}）',matrix:'題目資產（data/tasks.jsonl：{id,statement,examples:[{in,out}]}）',uml:'情境與設計對資產（data/pairs.jsonl：{scenario,model}）',colu:'不需要（用目前的採用／退回回饋）',trainer:'不需要（整理目前的成功案例）'};
+ var WHAT={blockly:'窮舉＋判題收成課（需要判題器：桌面版並允許執行程式）',matrix:'範式擬合（L0–L3 真演算法；L4–L6 只有窮舉、不保證）',uml:'決策表／詞彙補強（結構驗證；執行期套用見說明）',colu:'重訓排名模型（留一組交叉驗證）',trainer:'蒸餾（重複 ≥3 次的成功做法升格成技能；開始前自動快照）'};
+ out.appendChild(h('div',{'class':'card'},[h('b',{text:WHAT[kind]}),h('div',{style:'color:var(--mut);font-size:12px',text:'只需處理器（cpu-js）。可暫停／繼續（同一次開啟內）；完成後寫成資產並跑評量。需要的輸入：'+NEEDS[kind]})]));
+ var nm=h('input',{type:'text',placeholder:'輸出資產名稱',value:kind+'-'+new Date().toISOString().slice(0,10)}),fa=h('input',{type:'text',placeholder:'輸入資產（kind/name）',style:'width:240px',disabled:kind==='colu'||kind==='trainer'}),fo=h('input',{type:'checkbox'});
+ var pick=h('select',{style:'width:260px',disabled:kind==='colu'||kind==='trainer'},[h('option',{value:'',text:'（載入可用資產…）'})]);
+ if(kind!=='colu'&&kind!=='trainer')api('GET','/api/datasets').then(function(x){var want=kind==='uml'?'data/pairs.jsonl':'data/tasks.jsonl';pick.textContent='';pick.appendChild(h('option',{value:'',text:'— 從已匯入／內建的資產挑 —'}));((x&&x.files)||[]).filter(function(f){return f.path===want}).forEach(function(f){pick.appendChild(h('option',{value:f.kind+'/'+f.name,text:f.kind+'/'+f.name+(f.readonly?'（內建）':'')}))});if(pick.options.length===1)pick.options[0].text='沒有帶 '+want+' 的資產（先到「資料匯入」產生，或匯入 .fatrain）'});
+ pick.onchange=function(){fa.value=pick.value};
+ var pg=h('progress',{max:'100',value:'0',style:'width:100%'}),st=h('div',{style:'font-size:12px;color:var(--mut)'}),lg=h('pre',{style:'max-height:160px;overflow:auto'});
+ var bS=h('button',{'class':'pri',text:'開始'}),bP=h('button',{text:'暫停',disabled:true}),bR=h('button',{text:'繼續',disabled:true}),bX=h('button',{text:'停止',disabled:true});
+ out.appendChild(h('div',{'class':'row'},[nm,pick,fa,kind==='colu'?h('label',{},[fo,h('span',{text:' 資料不足也訓練'})]):null]));out.appendChild(h('div',{'class':'row'},[bS,bP,bR,bX]));out.appendChild(pg);out.appendChild(st);out.appendChild(lg);
+ function setB(state){bS.disabled=(state==='running'||state==='paused'||state==='finishing');bP.disabled=state!=='running';bR.disabled=state!=='paused';bX.disabled=!(state==='running'||state==='paused')}
+ async function poll(){clearTimeout(poll.t);var r=await api('GET','/api/train/sym-status');if(r.ok===false)return;if(r.kind&&r.kind!==kind){pg.value=0;lg.textContent='';if(r.state==='running'||r.state==='paused'||r.state==='finishing'){st.textContent='另一個符號式訓練進行中（'+r.kind+'/'+r.name+'，'+r.state+'）；同一時間只能跑一個';setB('running');bP.disabled=true;bX.disabled=true;poll.t=setTimeout(poll,1000)}else{st.textContent='';setB('idle')}return}pg.value=r.pct;st.textContent=r.state+'　'+r.done+'／'+r.total+(r.current?'　'+r.current:'')+(r.error?'　錯誤：'+r.error:'');lg.textContent=r.log.map(function(l){return l.text}).join('\n');setB(r.state);
+  if(r.state==='finished'){st.textContent+='　→ 已存成資產 '+((r.result&&r.result.saved)||[]).join('、')+'　'+JSON.stringify(r.result&&r.result.counts||{});refresh('assets')}
+  if(r.state==='running'||r.state==='finishing')poll.t=setTimeout(poll,500)}
+ bS.onclick=async function(){var x=await api('POST','/api/train/start',{kind:kind,name:nm.value,fromAsset:fa.value||undefined,cfg:{force:fo.checked}});if(x.ok===false){st.textContent='';alert(x.error);return}poll()};
+ bP.onclick=async function(){var x=await api('POST','/api/train/sym-pause',{});if(x.ok===false)alert(x.error);poll()};
+ bR.onclick=async function(){var x=await api('POST','/api/train/sym-resume',{});if(x.ok===false)alert(x.error);poll()};
+ bX.onclick=async function(){await api('POST','/api/train/sym-stop',{});poll()};
+ poll()}
+async function pollTrain(prog,cv,once){clearTimeout(pollTrain.t);var r=await api('GET','/api/train/status');if(r.ok===false)return;
+ if(r.state==='idle'){return}
+ (r.events||[]).forEach(function(e){if(e.type==='log'&&isFinite(e.loss)){if(!lossHist.length||lossHist[lossHist.length-1].s!==e.step)lossHist.push({s:r.step,l:e.loss})}});
+ prog.firstChild.textContent='狀態：'+(STZH[r.state]||r.state)+'　step '+r.step+'　loss '+(r.loss==null?'—':Number(r.loss).toFixed(4))+'　用時 '+Math.round(r.elapsedMs/1000)+' 秒'+(r.errors&&r.errors.length?'　錯誤：'+r.errors.join(' | '):'');
+ var c=cv.getContext('2d');c.clearRect(0,0,cv.width,cv.height);var hs=lossHist.slice(-200);if(hs.length>1){var mx=Math.max.apply(null,hs.map(function(p){return p.l})),mn=Math.min.apply(null,hs.map(function(p){return p.l}));c.strokeStyle='#58a6ff';c.beginPath();hs.forEach(function(p,i){var x=i/(hs.length-1)*cv.width,y=cv.height-4-(mx===mn?.5:(p.l-mn)/(mx-mn))*(cv.height-8);i?c.lineTo(x,y):c.moveTo(x,y)});c.stroke()}
+ if(r.running)pollTrain.t=setTimeout(function(){pollTrain(prog,cv)},2000)}
+// ===== 啟動 =====
+try{var ws=new WebSocket('ws://mock.local/ws');ws.onmessage=function(ev){try{var m=JSON.parse(ev.data);if(m.type==='asset_changed')refresh('assets');if(m.type==='log')refresh('log')}catch(_){}}}catch(e){}
+(async function(){try{INFO=await api('GET','/api/info');$('#mode').textContent=INFO.desktop?'桌面版':(INFO.webTrain?'網頁版（頁內處理器訓練，較慢；可匯出入）':'網頁版（不能訓練，可匯出入）');$('#mode').className='badge '+(INFO.desktop?'ok':'wn')}catch(e){$('#mode').textContent='無法連線'}
+ try{var p=await api('GET','/api/prefs');if(p&&p.layout)L=Lay.normalize(p.layout)}catch(e){}render()})();
+})();
+</script></body></html>
