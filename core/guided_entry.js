@@ -159,10 +159,17 @@ function shapeImage(color, kind, pos) {
   for (let i = 0; i < SIZE * SIZE; i++) for (let k = 0; k < 3; k++) img.push(m[i] ? col[k] : -0.5);
   return img;
 }
-// 全部組合（54 個）；holdout＝true 的是留出的。drawShapePairs() 只回訓練用的（48 個），drawShapeHoldout() 回留出的（6 個）。
-function allShapeCombos() { const out = []; SHAPE_COLORS.forEach((c) => SHAPE_KINDS.forEach((k) => SHAPE_POS.forEach((p) => { const ho = SHAPE_HOLDOUT.some((h) => h[0] === c[0] && h[1] === k && h[2] === p[0]); out.push({ color: c[0], kind: k, pos: p[0], text: shapeText(c[0], k, p[0]), holdout: ho }); }))); return out; }
+// 全部組合（54 個）。留出分兩組：'tune'（調參用，只給調參看）與 'final'（最終測試用，設定凍結後只測一次）。兩組都不進訓練。
+// drawShapePairs() 回訓練用的（42 個）；drawShapeHoldout(set) 回指定留出組（各 6 個）。
+const SHAPE_HOLDOUT_FINAL = [['紫色', '三角形', '右邊'], ['橘色', '圓形', '左邊'], ['藍色', '方形', '中間'], ['綠色', '三角形', '左邊'], ['紅色', '圓形', '右邊'], ['黃色', '方形', '中間']];
+function holdoutSetOf(color, kind, pos) {
+  if (SHAPE_HOLDOUT.some((h) => h[0] === color && h[1] === kind && h[2] === pos)) return 'tune';
+  if (SHAPE_HOLDOUT_FINAL.some((h) => h[0] === color && h[1] === kind && h[2] === pos)) return 'final';
+  return null;
+}
+function allShapeCombos() { const out = []; SHAPE_COLORS.forEach((c) => SHAPE_KINDS.forEach((k) => SHAPE_POS.forEach((p) => { const set = holdoutSetOf(c[0], k, p[0]); out.push({ color: c[0], kind: k, pos: p[0], text: shapeText(c[0], k, p[0]), holdout: set }); }))); return out; }
 function drawShapePairs() { return allShapeCombos().filter((c) => !c.holdout).map((c) => ({ text: c.text, image: shapeImage(c.color, c.kind, c.pos), color: c.color, kind: c.kind, pos: c.pos })); }
-function drawShapeHoldout() { return allShapeCombos().filter((c) => c.holdout); }
+function drawShapeHoldout(set) { return allShapeCombos().filter((c) => c.holdout === (set || 'tune')); }
 // 客觀量測一張取樣圖（img：SIZE×SIZE×3，通道相鄰，-0.5 到 0.5）。前景＝離背景（-0.5）夠遠的像素（最大通道值比背景高 0.25 以上，也就是亮度分量 ≥ 0.25）。
 // 回傳：前景面積比、前景平均色（0 到 1）、外接框、外接框填滿率（方形約 1、圓形約 0.785、三角形約 0.5）、前景重心（0 到 1，左到右）。
 function measureShapeImage(img, SIZE) {
