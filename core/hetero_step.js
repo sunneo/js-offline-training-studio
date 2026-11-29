@@ -67,7 +67,8 @@ function createCoordinator(opts) {
   const P = {}, M = {}, V = {};
   names.forEach((k) => { P[k] = Float64Array.from(o.params[k]); M[k] = new Float64Array(P[k].length); V[k] = new Float64Array(P[k].length); });
   let t = 0;
-  const rates = {};           // 速率 EMA（序列數／毫秒）
+  const rates = {};           // 速率 EMA（序列數／毫秒，牆鐘）
+  const fixedMs = {};         // 每次呼叫的固定成本 EMA（毫秒）：牆鐘減去資源自報的計算時間（傳輸、行程間通訊等，不隨序列數變）
   let shareMap = null;       // 目前份額（{id: share}）
   const inflight = new Map(); // id → { p }：仍在計算的工作（含逾時後尚未回來的；它們不再被分派）
 
@@ -130,7 +131,7 @@ function createCoordinator(opts) {
       if (bad) throw new Error('重放失敗（' + job.id + '）：' + bad);
       good.push({ w: jobSeqs.length / N, grads: r.grads, minIdx: Math.min.apply(null, job.idx) });
       lossAcc += jobSeqs.length * r.loss; counted += jobSeqs.length;
-      timing.push({ id: job.id, n: jobSeqs.length, ms: typeof r.ms === 'number' ? r.ms : ms, probe: false });
+      timing.push({ id: job.id, n: jobSeqs.length, ms: ms, internalMs: typeof r.ms === 'number' ? r.ms : null, probe: false });
       dispatch.push({ round: 1, id: job.id, kind: job.kind, idx: job.idx.slice(), status: 'ok', ms: ms });
     }
     if (counted !== N) throw new Error('重放的序列數 ' + counted + ' 與步的序列數 ' + N + ' 不符');
@@ -197,8 +198,10 @@ function createCoordinator(opts) {
       const promises = jobs.map((j, k) => runJob(j.id, j.seqs, recs[k]));
       const done = new Map();   // 第 k 個工作 → 結果（逾時的不在這裡）
       const TR = (typeof globalThis !== 'undefined' && Array.isArray(globalThis.__coopTrace)) ? globalThis.__coopTrace : null;
+      // 截止＝ timeoutMult ×（序列數 ÷ 速率 ＋ 固定成本）。固定成本是每次呼叫都付的部分，不隨序列數縮小；
+      // 只按序列數比例縮放會讓小份額的工作被固定成本誤逾時。兩項都是比例，不寫死毫秒數。
       const deadlineOf = (j) => (rates[j.id] > 0)
-        ? Math.max(o.timeoutMult * (j.seqs.length / rates[j.id]), MIN_DEADLINE_MS)
+        ? Math.max(o.timeoutMult * (j.seqs.length / rates[j.id] + (fixedMs[j.id] > 0 ? fixedMs[j.id] : 0)), MIN_DEADLINE_MS)
         : o.warmupDeadlineMs;
       await new Promise((resolve) => {
         let remaining = promises.length;
@@ -248,7 +251,8 @@ function createCoordinator(opts) {
           if (j.kind === 'probe') resources.markOnline(j.id);
           good.push({ w: j.seqs.length / N, grads: x.r.grads, minIdx: minIdxOf(j.seqs) });
           lossAcc += j.seqs.length * x.r.loss; counted += j.seqs.length;
-          timing.push({ id: j.id, n: j.seqs.length, ms: typeof x.r.ms === 'number' ? x.r.ms : x.ms, probe: j.kind === 'probe' });
+          // 速率與截止都用調度器自己量的牆鐘（x.ms，含 IPC 與檔案傳輸）；資源自報的計算時間只用來估固定成本。
+          timing.push({ id: j.id, n: j.seqs.length, ms: x.ms, internalMs: typeof x.r.ms === 'number' ? x.r.ms : null, probe: j.kind === 'probe' });
         } else {
           const msg = String(x.err && x.err.message ? x.err.message : x.err);
           rec.status = j.kind === 'probe' ? 'probe-failed' : 'error';
@@ -316,6 +320,10 @@ function createCoordinator(opts) {
       if (!(tm.ms > 0)) continue;
       const r = tm.n / tm.ms;
       rates[tm.id] = rates[tm.id] > 0 ? adapt.beta * rates[tm.id] + (1 - adapt.beta) * r : r;
+      if (typeof tm.internalMs === 'number') {
+        const over = Math.max(0, tm.ms - tm.internalMs);
+        fixedMs[tm.id] = fixedMs[tm.id] > 0 ? adapt.beta * fixedMs[tm.id] + (1 - adapt.beta) * over : over;
+      }
     }
     if (!replay && timing.length > 0) {
       const measured = timing.filter((tm) => tm.ms > 0).map((tm) => tm.id);
@@ -348,6 +356,7 @@ function createCoordinator(opts) {
     getParams() { const out = {}; names.forEach((k) => { out[k] = Float64Array.from(P[k]); }); return out; },
     shares() { return Object.assign({}, shareMap || {}); },
     rates() { return Object.assign({}, rates); },
+    fixedCosts() { return Object.assign({}, fixedMs); },
     steps() { return t; },
     // 續訓用：優化器狀態（參數、M、V、步數）。回傳的陣列是拷貝。
     getState() { const o = { P: {}, M: {}, V: {}, t: t }; names.forEach((k) => { o.P[k] = Float64Array.from(P[k]); o.M[k] = Float64Array.from(M[k]); o.V[k] = Float64Array.from(V[k]); }); return o; },

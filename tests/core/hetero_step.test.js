@@ -24,6 +24,8 @@ function meanGrad(seqs, params) {
   return { grads: acc, loss, n: seqs.length };
 }
 // 假資源：ms = n × cost（可在測試中改 cost）；可設定在第 failAt 次呼叫時丟錯
+// 每個成本單位的牆鐘毫秒（假資源的實際等待時間＝序列數 × 成本 × 這個值）。只影響測試的時間尺度，不是產品門檻。
+const FAKE_MS_PER_UNIT = 4;
 function fakeRes(opts) {
   const o = Object.assign({ cost: 1, failAt: -1, log: [] }, opts || {});
   let calls = 0;
@@ -35,6 +37,8 @@ function fakeRes(opts) {
         const copy = {}; for (const k of Object.keys(params)) copy[k] = Float64Array.from(params[k]);
         o.log.push({ params: copy, n: seqs.length });
         if (o.failAt === calls) throw new Error('模擬失敗：裝置遺失');
+        // 調度器現在量牆鐘（x.ms），假資源要真的花掉與自報成本成比例的時間。用非阻塞的計時器（兩個假資源要能同時進行，不能忙等擋住事件迴圈）。
+        await new Promise((res) => setTimeout(res, seqs.length * o.cost * FAKE_MS_PER_UNIT));
         const r = meanGrad(seqs, params);
         return { loss: r.loss, n: r.n, grads: r.grads, ms: seqs.length * o.cost };
       },
@@ -167,6 +171,30 @@ function runSingleStep(params, seqs, opt) {
   B8.o.cost = 1;
   for (let s = 90; s < 150; s++) { const r = await c8.step(batch(16, s)); trace.push(r.shares.B); }
   check('B 恢復後，份額回到 0.5 附近（±0.03）', Math.abs(trace[149] - 0.5) < 0.03, trace[149]);
+
+  // 9. 速率口徑與固定成本（2026-11-29）：資源自報的計算時間遠小於牆鐘（模擬每次呼叫的傳輸成本，與序列數無關）。
+  //    舊口徑：速率用自報 ms、截止只按序列數線性縮放 → 小份額的工作被固定成本誤逾時。
+  //    新口徑：速率用牆鐘；截止＝timeoutMult ×（序列數 ÷ 速率 ＋ 固定成本）。只看比例，不寫死毫秒。
+  {
+    const slowReporting = (delay) => ({ gradient: async ({ params, seqs }) => {
+      await new Promise((res) => setTimeout(res, delay));
+      const g = meanGrad(seqs, params);
+      return { loss: g.loss, n: g.n, grads: g.grads, ms: seqs.length * 0.001 };
+    } });
+    const honest = { gradient: async ({ params, seqs }) => { const g = meanGrad(seqs, params); return { loss: g.loss, n: g.n, grads: g.grads, ms: seqs.length * 1 }; } };
+    const setX = R.createResourceSet();
+    setX.add({ id: 'A', kind: 'cpu-py', rate: 1, impl: honest });
+    setX.add({ id: 'C', kind: 'cudaweb', rate: 1, impl: slowReporting(30) });
+    const cx = S.createCoordinator({ resources: setX, params: initParams(), lr: 0.02, wd: 0, clip: 1, eps: 1e-8 });
+    let falseTimeouts = 0;
+    for (let s = 0; s < 6; s++) {
+      const r = await cx.step(batch(16, s * 5));
+      falseTimeouts += r.dispatch.filter((d) => d.status === 'timeout').length;
+    }
+    check('速率用牆鐘：C 的速率遠低於自報計算速率（自報 0.001 ms/序列 → 1000/序列；牆鐘下應 < 1）', cx.rates().C > 0 && cx.rates().C < 1, cx.rates());
+    check('固定成本被估到（> 0）', cx.fixedCosts().C > 0, cx.fixedCosts());
+    check('6 步內沒有誤逾時（固定成本計入截止）', falseTimeouts === 0, { falseTimeouts });
+  }
 
   console.log('\n' + ok + ' passed, ' + bad + ' failed');
   if (bad) process.exit(1);
