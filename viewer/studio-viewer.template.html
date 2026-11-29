@@ -836,7 +836,7 @@ function guidedEntryPanel(){
     }else if(S.mode==='shape'){
       var sp2=G.drawShapePairs();
       wrap.appendChild(h('div',{'class':'gd-note',id:'gdCount',text:'內建形狀範例：'+sp2.length+' 張 16×16 彩色小圖（3 種形狀：圓形、方形、三角形；6 種顏色；位置：左邊、中間、右邊），每張配一句描述，例如「紅色圓形在左邊」。'}));
-      wrap.appendChild(h('div',{'class':'gd-note',id:'gdLimit',text:'能力邊界（這台實測，見報告）：形狀組只用來看模型能學到什麼。訓練過的組合能畫出顏色與大致形狀，但沒有訓練過的組合（例如沒看過的顏色加形狀），目前畫不出照描述組合的圖；建議步數 8000。'}));
+      wrap.appendChild(h('div',{'class':'gd-note',id:'gdLimit',text:'能力邊界（這台實測，處理器端 8000 步）：訓練過的組合，顏色只對 8%、形狀只對 21%、位置對 0%；沒有訓練過的組合（最終留出組），顏色對 13%、形狀對 42%、位置對 33%，整句全對 0%。也就是說目前這個小模型還不能照描述組合出圖。'}));
       wrap.appendChild(thumbs(sp2.slice(0,12).map(function(x){return x.image}),64,'形狀範例',3,sp2.slice(0,12).map(function(x){return x.text})));
     }else{
       var msg=h('div',{'class':'gd-note',id:'gdCount',role:'status'});
