@@ -862,7 +862,7 @@ function guidedEntryPanel(){
     wrap.appendChild(h('div',{'class':'card',id:'gdSummary',text:G.summaryLine(p,machine)}));
     wrap.appendChild(h('div',{'class':'gd-note',text:'預計時間：依這台實測，沒有事先量過所以不寫數字；訓練後會顯示這次實際用了多久。'}));
     p.notes.forEach(function(n){wrap.appendChild(h('div',{'class':'gd-note',text:n}))});
-    var nm=h('input',{type:'text',placeholder:'模型名稱（可不填）','aria-label':'模型名稱',style:'width:180px'});nm.value=S.name;nm.addEventListener('input',function(){S.name=nm.value});
+    var nm=h('input',{type:'text',placeholder:'模型名稱（不填會自動取名）','aria-label':'模型名稱',style:'width:180px'});nm.value=S.name;nm.addEventListener('input',function(){S.name=nm.value});
     var st=h('input',{type:'number',min:'1','aria-label':'訓練步數',style:'width:90px'});st.value=String(S.steps||p.train.steps);st.addEventListener('input',function(){S.steps=parseInt(st.value,10)||null});
     wrap.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'名稱 '}),nm,h('span',{text:' 步數 '}),st]));
     var out=h('div',{'class':'gd-out'});
@@ -879,7 +879,7 @@ function guidedEntryPanel(){
       if(p.startBlocked){msg.textContent=p.startBlocked;return}
       var dv=G.validateJsonl(S.text,p.format);if(!dv.count||dv.errors.length){msg.textContent='資料還沒準備好，請回上一步檢查';return}
       var tok=++S.pollTok,t0=Date.now();startBtn.disabled=true;msg.textContent='送出中…';
-      var r=await api('POST','/api/llmfull/start',{name:S.name.trim(),backend:p.backend,steps:S.steps||p.train.steps,trainText:S.text,moe:(p.moe&&p.routeWired)?p.moe:undefined,coop:{enabled:false,batch:4}});
+      var nmv=S.name.trim()||('guided_'+p.format+'_'+Date.now().toString(36));var r=await api('POST','/api/llmfull/start',{name:nmv,backend:p.backend,steps:S.steps||p.train.steps,trainText:S.text,moe:(p.moe&&p.routeWired)?p.moe:undefined,coop:{enabled:false,batch:4}});
       if(r.ok===false){msg.textContent=r.error||'開始失敗';startBtn.disabled=false;return}
       msg.textContent='已開始（後端：'+r.backend+'；格式：'+p.formatLabel+'；步數 '+(S.steps||p.train.steps)+(p.routeWired===false?'；專家混合尚未接上訓練路由，這次是一般模型':'')+'）';
       S.run={last:null,wall:null};
