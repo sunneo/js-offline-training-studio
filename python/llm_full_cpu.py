@@ -189,6 +189,13 @@ def run(job):
     opt = torch.optim.AdamW(params, lr=job["lr"], betas=(0.9, 0.999), eps=1e-8, weight_decay=job["wd"])
     with open(job["rows_file"], encoding="utf-8") as f:
         rows = json.load(f)
+    # 損失遮罩（與 JS 的 lossMask 同一約定）：masks_file 內每列長 T，對應目標位置 tokens[1..T]，1＝計入、0＝忽略（標籤設為 -100）。
+    masks = None
+    if job.get("masks_file"):
+        with open(job["masks_file"], encoding="utf-8") as f:
+            masks = json.load(f)
+        if len(masks) != len(rows) or any(len(mk) != T for mk in masks):
+            raise ValueError("masks_file 的列數或長度與 rows 不符（應為 %d 列，每列長 %d）" % (len(rows), T))
     start_step, next_batch = 0, 0
     if job.get("resume_dir"):
         ck = load_ckpt(job["resume_dir"], model, opt, names)
@@ -203,7 +210,13 @@ def run(job):
         toks = torch.tensor(rows[idx], dtype=torch.long)
         t0 = time.perf_counter()
         logits, _ = model(toks[:T].reshape(1, T), am, pos)
-        loss = F.cross_entropy(logits[0], toks[1:])
+        tgt = toks[1:].clone()
+        if masks is not None:
+            tgt[torch.tensor(masks[idx], dtype=torch.bool) == False] = -100   # 被遮的位置不計損失（ignore_index＝-100）
+        if bool((tgt != -100).any()):
+            loss = F.cross_entropy(logits[0], tgt, ignore_index=-100)
+        else:
+            loss = logits[0].sum() * 0.0   # 整列都被遮：損失 0、梯度 0（與 JS 相同）
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(params, job["clip"])

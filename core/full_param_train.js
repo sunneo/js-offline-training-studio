@@ -143,7 +143,21 @@ function gpuOpsFrom(NN, navigator) {
     adamw: async (p, g, m, v, t, lr, b1, b2, eps, wd) => base.adamw(Float32Array.from(p), Float32Array.from(g), Float32Array.from(m), Float32Array.from(v), t, lr, b1, b2, eps, wd),
   };
 }
-async function forward(m, tokens, be, ops) {
+// 損失遮罩（SFT 只對助理回覆計損失）：lossMask 長度為 T（對應目標位置 tokens[1..T]），值 1＝計入、0＝忽略（同 cpu-py 的 ignore 標籤）。
+// 沒給＝全部計入（與舊行為相同）。
+function lossWeights(lossMask, T) {
+  if (lossMask == null) return new Float64Array(T).fill(1);
+  if (lossMask.length !== T) throw new Error('lossMask 長度 ' + lossMask.length + ' 與目標位置數 ' + T + ' 不符');
+  const w = new Float64Array(T);
+  for (let t = 0; t < T; t++) {
+    const x = lossMask[t];
+    if (x !== 0 && x !== 1) throw new Error('lossMask[' + t + '] 只能是 0 或 1（實際 ' + x + '）');
+    w[t] = x;
+  }
+  return w;
+}
+
+async function forward(m, tokens, be, ops, lossMask) {
   const O = ops || CPU_OPS;
   const { H, d, hd, kvH, kd, F, V, qkNorm } = dims(m.cfg); const T = tokens.length - 1;
   const rep = H / kvH;
@@ -193,15 +207,18 @@ async function forward(m, tokens, be, ops) {
   const nf = await rmsOp(O, h, m.nf, T, d);
   const embT = tr(m.emb, V, d);
   const logits = await mm(be, nf.y, embT, T, d, V);
-  // 交叉熵（平均）與 dlogits = (softmax − onehot)/T
+  // 交叉熵（計入位置的平均）與 dlogits = w_t·(softmax − onehot)／cnt。w_t＝0 的位置（提示等）不計損失、梯度為 0。
+  // 沒有遮罩時 w_t＝1、cnt＝T，與舊的 /T 相同。cnt＝0（整段都被遮）時損失為 0、梯度為 0。
+  const w = lossWeights(lossMask, T), cnt = w.reduce((a, b) => a + b, 0);
   const dl = new Float64Array(T * V); let loss = 0;
   for (let t = 0; t < T; t++) {
+    if (w[t] === 0) continue;
     let mx = -Infinity; for (let j = 0; j < V; j++) if (logits[t * V + j] > mx) mx = logits[t * V + j];
     let s = 0; for (let j = 0; j < V; j++) { dl[t * V + j] = Math.exp(logits[t * V + j] - mx); s += dl[t * V + j]; }
-    loss += -Math.log(dl[t * V + tgt[t]] / s);
-    for (let j = 0; j < V; j++) dl[t * V + j] = (dl[t * V + j] / s - (j === tgt[t] ? 1 : 0)) / T;
+    loss += -w[t] * Math.log(dl[t * V + tgt[t]] / s);
+    for (let j = 0; j < V; j++) dl[t * V + j] = w[t] * (dl[t * V + j] / s - (j === tgt[t] ? 1 : 0)) / cnt;
   }
-  loss /= T;
+  loss = cnt > 0 ? loss / cnt : 0;
   return { loss, cache: { C, nf, h, inp, T, dl } };
 }
 
@@ -331,7 +348,7 @@ async function adamStepOps(m, g, st, o, ops) {
 async function trainStep(m, tokens, st, o) {
   const be = (o && o.backend) || cpuBackend();
   const ops = (o && o.ops) || null;
-  const f = await forward(m, tokens, be, ops);
+  const f = await forward(m, tokens, be, ops, (o && o.lossMask) || null);
   const g = await backward(m, f.cache, be);
   const clip = clipGrads(m, g, (o && o.clip) || 1.0);
   if (ops) await adamStepOps(m, g, st, o, ops); else adamStep(m, g, st, o);
