@@ -120,7 +120,7 @@ function getLen(P, nm) { return getParam(P, nm).length; }
 // DDIM 取樣（η＝0）：用目前的主機端權重 P，從標準常態雜訊開始，steps 步，產生 n 張（種子 seed、seed+1…）。
 // 只做前向（沿用 ditStepDevice 的前向，noUpdate 不改權重；損失與梯度被丟棄）。回傳 { images（n 張，每張 H×W 的陣列）, finite }。
 async function ditSampleDevice(o) {
-  const DCo = (typeof module === 'object' && module.exports) ? require('../core/diffusion_core.js') : root.FaDiffusionCore;
+  const DCo = (typeof module === 'object' && module.exports) ? require('../core/diffusion_core.js') : (typeof self !== 'undefined' ? self : globalThis).FaDiffusionCore;
   const { nn, device, cfg, P, extend } = o;
   const T = o.T || cfg.T || 100, steps = o.steps || 10, n = o.n || 1, seed = o.seed == null ? 3 : o.seed;
   const abar = DCo.alphaBars(DCo.betasLinear(T, 1e-4, 0.02));

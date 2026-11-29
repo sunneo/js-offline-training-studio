@@ -33,6 +33,9 @@ function mk(hostOps) {
   check('工作檔帶 sample{k:10,n:3,seed:3}，5 筆 items', captured && captured.job.diffusion.sample.n === 3 && captured.job.diffusion.sample.k === 10 && captured.job.diffusion.items.length === 5, captured && captured.job.diffusion.sample);
   r = await req('GET', '/api/diffusion/status');
   check('狀態帶回取樣圖（n、H、W、images）、訓練圖與資料來源', r.j && r.j.samples && r.j.samples.n === 2 && r.j.samples.images.length === 2 && r.j.samples.images[0].length === 64 && r.j.dataKind === 'images' && r.j.trainImages && r.j.trainImages.length === 2, r.j && Object.keys(r.j));
+  // 瀏覽器端（嵌入）時 factory 裡沒有 root：取樣不能引用它（2026-11-30 真桌面版：root is not defined）
+  const dsrc = fs.readFileSync(path.join(__dirname, '..', '..', 'training', 'dit_device.js'), 'utf8');
+  check('dit_device 的取樣在 factory 內不引用 root（瀏覽器嵌入時會沒有定義）', !/root.Fa/.test(dsrc.slice(dsrc.indexOf('async function ditSampleDevice'))));
   // 3. 真跑
   const pick = (() => { for (const c of [['python', []], ['py', ['-3']]]) { try { cp.execFileSync(c[0], c[1].concat(['-c', 'import torch']), { stdio: 'ignore' }); return c; } catch (e) { /* 下一個 */ } } return null; })();
   if (!pick) { console.log('略過真跑：找不到同時有 torch 的 python（其餘檢查結果見下）'); }
