@@ -411,6 +411,8 @@ async function fullParamStepDevice(o) {
   // RoPE：核心本身就是 rotate-half（nn_ops.ROPE_CONVENTION），不再需要排列矩陣包裝（省下每層每步 4 次矩陣乘）
   const rp = (x, dir, T, Hn, width) => B.rope(x, T, Hn, width / Hn, dir);
   const lossRows = [];
+  const logitsOut = [];
+  const returnLogits = !!o.returnLogits, dlOverride = o.dlOverride || null;
   for (const [k, tokens] of seqs.entries()) {
     const T = tokens.length - 1, inp = tokens.slice(0, T), tgt = tokens.slice(1);
     // 嵌入查表：h[t] = emb[inp[t]]（gather）；反向用同一份 CSR 做 scatter-add
@@ -452,10 +454,23 @@ async function fullParamStepDevice(o) {
     const nfH = S.P['nf'], embH = S.P['emb'];
     const nf = B.rmsnorm(h, nfH, T, d, EPS);
     const logits = B.matmul(nf, embH, T, d, V, { transB: true });
+    // returnLogits（後訓練用）：讀回這條序列的 T×V logits，不算反向、不算交叉熵；由呼叫端在 CPU 算損失與 dlogits
+    // 注意：B.read 會提交整個批次，之後不能再加運算；所以這裡只收集緩衝區，迴圈結束後一次讀回
+    if (o.returnLogits) {
+      logitsOut.push([logits, T * V]);
+      continue;
+    }
     // 損失遮罩：dl（已含 1/分母）逐列乘 0／1，被遮的列梯度為 0；分母＝計入位置數（沒有遮罩時就是 T，與舊行為相同）
     const mk = lossMaskFor(lossMasks, k, T);
     const ce = B.crossEntropy(logits, B.uploadU32(Uint32Array.from(tgt)), T, V, mk ? (mk.cnt > 0 ? 1 / mk.cnt : 0) : 1 / T);
-    const dl = mk ? B.mul(ce.dl, B.upload(maskRowsF32(mk.w, V))) : ce.dl;
+    // dlOverride（後訓練用）：外部給的逐序列 dlogits（T×V，呼叫端已乘 K，使 1/K 平均後等於總和梯度），取代交叉熵的 dl
+    let dl;
+    if (dlOverride) {
+      if (!dlOverride[k] || dlOverride[k].length !== T * V) throw new Error('dlOverride[' + k + ']：長度須為 T×V（' + T * V + '）');
+      dl = B.upload(dlOverride[k]);
+    } else {
+      dl = mk ? B.mul(ce.dl, B.upload(maskRowsF32(mk.w, V))) : ce.dl;
+    }
     lossRows.push({ rows: ce.rows, T: T, w: mk ? mk.w : null, cnt: mk ? mk.cnt : T });
     accum('nf', gainGrad(B.matmul(dl, embH, T, V, d), h, T, d));
     accum('emb', B.matmul(dl, nf, V, T, d, { transA: true }));
@@ -497,6 +512,10 @@ async function fullParamStepDevice(o) {
     const gE = B.alloc(V * d);
     { const uni = new ArrayBuffer(16); new Uint32Array(uni).set([T, d, V, 0]); B.dispatchRaw(WGSL_EMB_SCATTER, [dh.buf, offH.buf, posH.buf, gE.buf], uni, V); }
     accum('emb', gE);
+  }
+  if (returnLogits) {
+    const got = await B.read(logitsOut);
+    return { logits: got, ms: (typeof performance !== 'undefined' ? performance : Date).now() - t0, stats: B.stats || null };
   }
   // 平均（K 條序列）
   const names = Object.keys(gacc);

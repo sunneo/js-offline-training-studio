@@ -80,6 +80,19 @@ def arith_reward(text, answer):
         return 0.0
 
 
+def dump_grads(model, names, path):
+    """第 1 步的梯度（裁剪前、更新前）寫成 JSON：{js 名稱: 扁平列表}，佈局與 JS 的 [輸入, 輸出] 相同（與 load_params 反向）。"""
+    sd = dict(model.named_parameters())
+    out = {}
+    for js, tn, tr in names:
+        g = sd[tn].grad.detach().to(torch.float64)
+        if tr:
+            g = g.t()
+        out[js] = g.contiguous().reshape(-1).tolist()
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(out, f)
+
+
 def run(job):
     cfg = job["cfg"]
     dtype = torch.float64 if job.get("dtype") == "float64" else torch.float32
@@ -124,7 +137,12 @@ def run(job):
         else:
             item = prompts[s % len(prompts)]
             P = len(item["prompt"])
-            samples = [sample(model, item["prompt"], n_new, dtype, gen) for _ in range(G)]
+            if job.get("samples_file"):
+                # 固定取樣（對拍用）：每一步的 G 條回覆 token 由檔案給定，不重新取樣
+                groups = json.load(open(job["samples_file"], encoding="utf-8"))
+                samples = groups[s % len(groups)]
+            else:
+                samples = [sample(model, item["prompt"], n_new, dtype, gen) for _ in range(G)]
             rewards = [arith_reward(bytes([t for t in smp if t < 256]).decode("utf-8", "replace"), item["answer"]) for smp in samples]
             r = torch.tensor(rewards, dtype=torch.float64)
             adv = (r - r.mean()) / (r.std(unbiased=False) + 1e-4)
@@ -139,6 +157,8 @@ def run(job):
             extra = {"rewards": rewards, "adv": [float(x) for x in adv]}
         opt.zero_grad(set_to_none=True)
         loss.backward()
+        if s == 0 and job.get("grads_file"):
+            dump_grads(model, names, job["grads_file"])
         gn = torch.nn.utils.clip_grad_norm_(params, job["clip"])
         opt.step()
         ms = (time.perf_counter() - t0) * 1000.0
