@@ -32,6 +32,7 @@ button.pri{background:var(--ac);border-color:var(--ac);color:#fff}button.dng{col
 #more{position:fixed;right:8px;top:38px;z-index:20;display:none;flex-direction:column;background:var(--bg);border:1px solid var(--bd);border-radius:8px;box-shadow:0 6px 18px #0005;padding:4px;min-width:200px}
 #more button{border:0;border-radius:5px;text-align:left;padding:7px 12px;font-size:13px;background:transparent}#more button:hover,#more button:focus-visible{background:var(--hl);outline:none}
 .gd-hint{color:var(--wn);font-size:12px;margin:8px auto}
+.gd-thumbs{display:flex;flex-wrap:wrap;gap:2px;margin:4px 0}
 .gd-steps{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
 .gd-st{display:flex;align-items:center;gap:6px;padding:3px 12px;border:1px solid var(--bd);border-radius:14px;color:var(--mut);font-size:12px}.gd-st b{font-size:12px}
 .gd-st.act{border-color:var(--ac);color:var(--fg);background:var(--hl)}.gd-st.done{color:var(--ok)}.gd-st.skip{opacity:.6;border-style:dashed}
@@ -735,19 +736,19 @@ function guidedEntryPanel(){
   var box=h('div',{'class':'gd'});box.appendChild(h('div',{'class':'grp',text:'引導入口'}));
   var G=window.FaGuidedEntry;
   if(!G||!G.planGuided){box.appendChild(h('div',{'class':'warn',text:'引導核心未載入（建置缺少 core/guided_entry.js）'}));return box}
-  var S={caps:null,step:1,topic:null,ab:{},moe:false,method:'sft',mode:'sample',text:'',dataFmt:null,gpu:null,name:'',steps:null,form:{},run:null,pollTok:0};
+  var S={dbk:null,dsteps:60,dk:4,dimg:null,caps:null,step:1,topic:null,ab:{},moe:false,method:'sft',mode:'sample',text:'',dataFmt:null,gpu:null,name:'',steps:null,form:{},run:null,pollTok:0};
   var body=h('div',{});box.appendChild(body);
   try{if(navigator.gpu){navigator.gpu.requestAdapter().then(function(a){S.gpu=!!a;if(S.step===4)draw()},function(){S.gpu=null})}else S.gpu=false}catch(e){S.gpu=null}
-  api('GET','/api/llmfull/capabilities').then(function(r){if(r&&r.ok!==false&&r.moe){S.caps=r;if(S.step===2||S.step===4)draw()}},function(){});
+  api('GET','/api/llmfull/capabilities').then(function(r){if(r&&r.ok!==false&&r.moe){S.caps=r;if(S.step!==3)draw()}},function(){});
   function abList(){return G.ABILITIES.filter(function(a){return S.ab[a.id]}).map(function(a){return a.id})}
-  function sel(){return {topic:S.topic,abilities:abList(),moe:S.moe,methods:[S.method],caps:S.caps}}
+  function sel(){return {topic:S.topic,abilities:abList(),moe:S.moe,methods:[S.method],caps:S.caps,backend:S.dbk,steps:S.dsteps,sampleK:S.dk}}
   function plan(){return G.planGuided(sel())}
   function steps(){return [{n:1,t:'主題'},{n:2,t:'方向'},{n:3,t:'資料'},{n:4,t:'開始'}]}
   function skip2(){return S.topic==='vlm'}
   function go(n){S.step=n;draw()}
   function next(){go(S.step===1&&skip2()?3:S.step+1)}
   function prev(){go(S.step===3&&skip2()?1:S.step-1)}
-  function dataCount(){return G.validateJsonl(S.text,plan().format)}
+  function dataCount(){if(S.topic==='draw')return {count:drawData().n,errors:[]};return G.validateJsonl(S.text,plan().format)}
   /* 預覽一筆：有底線的是計損失的部分 */
   function previewEl(rec){
     var segs=G.previewSegments(rec),pv=h('div',{'class':'gd-pv'});
@@ -763,8 +764,9 @@ function guidedEntryPanel(){
   function summaryBar(){
     var wrap=h('div',{'class':'gd-sum'});var tp=S.topic&&G.TOPICS.filter(function(t){return t.id===S.topic})[0];
     if(S.step>1&&tp)wrap.appendChild(h('span',{'class':'badge',text:'主題：'+tp.label}));
+    if(S.step>2&&S.topic==='draw'){var pd=plan();wrap.appendChild(h('span',{'class':'badge',text:'方向：畫圖，'+(pd.backend==='cudaweb'?'顯示卡':'處理器')+'，'+pd.draw.steps+' 步'}))}
     if(S.step>2&&S.topic==='lm'){var p=plan();wrap.appendChild(h('span',{'class':'badge',text:'方向：'+p.formatLabel+(S.moe?'＋專家混合':'')+(S.method!=='sft'?'＋'+G.METHODS.filter(function(m){return m.id===S.method})[0].label:'')}))}
-    if(S.step>3)wrap.appendChild(h('span',{'class':'badge',text:'資料：'+dataCount().count+' 筆'}));
+    if(S.step>3)wrap.appendChild(h('span',{'class':'badge',text:'資料：'+dataCount().count+(S.topic==='draw'?' 張':' 筆')}));
     return wrap}
   function navRow(canNext,nextText,onNext){
     var r=h('div',{'class':'gd-nav'});
@@ -772,18 +774,116 @@ function guidedEntryPanel(){
     if(onNext!==null)r.appendChild(h('button',{type:'button','class':'pri',id:'gdNext',text:nextText||'下一步',disabled:!canNext,onclick:onNext||next}));
     return r}
 
+  /* ===== 畫圖（擴散，最小版）：後端與步數 → 資料（內建小範例／圖片資料夾）→ 開始，顯示損失與取樣結果圖 ===== */
+  var DH=8,DW=8;
+  function drawData(){
+    if(S.mode==='folder'&&S.dimg&&S.dimg.images.length)return {kind:'images',images:S.dimg.images,n:S.dimg.images.length};
+    return {kind:'seeds',seeds:G.drawSampleSeeds(),n:G.drawSampleSeeds().length}}
+  function grayCanvas(a,H,W,px,label){
+    var c=document.createElement('canvas');c.width=W;c.height=H;var x=c.getContext('2d'),im=x.createImageData(W,H);
+    for(var i=0;i<H*W;i++){var v=Math.max(0,Math.min(255,Math.round((Number(a[i])+0.5)*255)));im.data[4*i]=v;im.data[4*i+1]=v;im.data[4*i+2]=v;im.data[4*i+3]=255}
+    x.putImageData(im,0,0);c.style.cssText='width:'+px+'px;height:'+px+'px;image-rendering:pixelated;border:1px solid var(--bd);border-radius:4px;margin:2px';
+    c.setAttribute('role','img');c.setAttribute('aria-label',label||'灰階小圖');return c}
+  function thumbs(list,px,label){var row=h('div',{'class':'gd-thumbs'});list.forEach(function(a,i){var c=grayCanvas(a,DH,DW,px,label+' 第 '+(i+1)+' 張');c.className='gd-sample';row.appendChild(c)});return row}
+  /* 讀圖片檔：置中裁成正方形，縮成 8×8，轉灰階（-0.5 到 0.5）；最多 64 張 */
+  async function decodeFiles(files){
+    var all=Array.prototype.slice.call(files),list=all.filter(function(f){return /^image\//.test(f.type)||/\.(png|jpe?g|bmp|gif|webp)$/i.test(f.name)}),out=[],errs=[];
+    for(var i=0;i<list.length&&out.length<64;i++){var f=list[i];
+      try{var bm=await createImageBitmap(f),s=Math.min(bm.width,bm.height),c=document.createElement('canvas');c.width=DW;c.height=DH;var x=c.getContext('2d');x.drawImage(bm,(bm.width-s)/2,(bm.height-s)/2,s,s,0,0,DW,DH);
+        var d=x.getImageData(0,0,DW,DH).data,a=[];for(var k=0;k<DW*DH;k++)a.push(Math.round(((0.299*d[4*k]+0.587*d[4*k+1]+0.114*d[4*k+2])/255-0.5)*10000)/10000);out.push(a)}
+      catch(e){errs.push(f.name+'：讀不出圖片')}}
+    return {images:out,errors:errs,notImage:all.length-list.length,overflow:Math.max(0,list.length-64)}}
+  function step2draw(){
+    var p=plan(),wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'怎麼訓練？'}));
+    wrap.appendChild(h('div',{'class':'gd-note',text:p.notes[0]}));
+    var cards=h('div',{'class':'gd-cards',role:'radiogroup','aria-label':'運算後端'});
+    [['cudaweb','顯示卡（cudaweb）','用這台的顯示卡算，比較快'],['cpu-py','處理器（cpu-py）','用 Python 與處理器算，不需要顯示卡']].forEach(function(b){
+      var on=p.backends.indexOf(b[0])>=0,chk=p.backend===b[0];
+      var rb=h('input',{type:'radio',name:'gdBk','data-backend':b[0],disabled:!on,onchange:function(){S.dbk=b[0];draw()}});rb.checked=chk;
+      cards.appendChild(h('label',{'class':'gd-card'+(chk?' sel':'')+(on?'':' off')},[h('span',{'class':'t'},[rb,b[1]]),h('span',{'class':'d',text:on?b[2]:'伺服器回報這個後端目前不能用'})]))});
+    wrap.appendChild(cards);
+    var st=h('input',{type:'number',min:'1',max:'300',id:'gdDSteps','aria-label':'訓練步數',style:'width:90px'});st.value=String(p.draw.steps);st.addEventListener('input',function(){S.dsteps=parseInt(st.value,10)||60});
+    var kk=h('input',{type:'number',min:'1',max:'8',id:'gdDK','aria-label':'取樣張數',style:'width:70px'});kk.value=String(p.draw.sampleK);kk.addEventListener('input',function(){S.dk=parseInt(kk.value,10)||4});
+    wrap.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'訓練步數（1 到 300）'}),st,h('span',{text:' 訓練後畫幾張（1 到 8）'}),kk]));
+    wrap.appendChild(h('div',{'class':'gd-note',text:'步數太少（例如不到二十步）時，畫出來多半只是雜訊；這個最小版的模型很小，步數多一點才看得出圖樣。'}));
+    wrap.appendChild(navRow(true));return wrap}
+  function step3draw(){
+    if(S.mode!=='sample'&&S.mode!=='folder')S.mode='sample';
+    var wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'訓練用的圖從哪裡來？'}));
+    var tabs=h('div',{'class':'gd-steps',role:'group','aria-label':'資料來源'});
+    [['sample','用內建小範例'],['folder','選圖片資料夾']].forEach(function(m){
+      tabs.appendChild(h('button',{type:'button','class':'gd-card gd-mode'+(S.mode===m[0]?' sel':''),'aria-pressed':S.mode===m[0]?'true':'false','data-mode':m[0],onclick:function(){S.mode=m[0];draw()}},[h('span',{'class':'t',text:m[1]})]))});
+    wrap.appendChild(tabs);
+    if(S.mode==='sample'){
+      var seeds=G.drawSampleSeeds();
+      wrap.appendChild(h('div',{'class':'gd-note',id:'gdCount',text:'內建範例：'+seeds.length+' 張由種子決定的合成灰階圖樣（'+DH+'×'+DW+'），可以直接開始。'}));
+      wrap.appendChild(thumbs(seeds.map(function(sd){return G.synthGray(sd,DH,DW)}),64,'範例圖'));
+    }else{
+      var msg=h('div',{'class':'gd-note',id:'gdCount',role:'status'});
+      var pick=async function(inp){var fs=inp.files;if(!fs||!fs.length)return;msg.textContent='讀取中…';var r=await decodeFiles(fs);S.dimg=r;draw()};
+      var f1=h('input',{type:'file',multiple:true,accept:'image/*',id:'gdFiles','aria-label':'選圖片檔',onchange:function(){pick(f1)}});
+      var f2=h('input',{type:'file',multiple:true,id:'gdDir','aria-label':'選整個資料夾',onchange:function(){pick(f2)}});f2.setAttribute('webkitdirectory','');
+      wrap.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'選圖片檔（可複選）：'}),f1]));
+      wrap.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'或選整個資料夾：'}),f2]));
+      var r=S.dimg;
+      if(r){msg.textContent='已讀入 '+r.images.length+' 張（置中裁成正方形，縮成 '+DH+'×'+DW+' 灰階；最多用 64 張）'+(r.overflow?'；多出 '+r.overflow+' 張沒有用':'')+(r.notImage?'；有 '+r.notImage+' 個不是圖片檔，已略過':'');
+        if(r.images.length)wrap.appendChild(thumbs(r.images.slice(0,16),64,'讀入的圖'));
+        if(r.errors.length){var er=h('div',{'class':'gd-err',role:'alert'});r.errors.slice(0,8).forEach(function(t){er.appendChild(h('div',{text:t}))});wrap.appendChild(er)}
+      }else msg.textContent='還沒有選圖片。';
+      wrap.appendChild(msg);
+    }
+    var ok=S.mode==='sample'||!!(S.dimg&&S.dimg.images.length);
+    wrap.appendChild(navRow(ok));return wrap}
+  function drawStatusText(s){
+    if(!s||s.ok===false)return (s&&s.error)||'讀取失敗';
+    var rs=s.records||[],pick=rs.length<=3?rs:[rs[0],rs[1],rs[rs.length-1]];
+    return '狀態：'+(s.state||'未知')+'；已記錄 '+rs.length+' 步'+(rs.length?'；'+pick.map(function(r,i){return (i===2&&rs.length>3?'…，':'')+'第 '+r.step+' 步損失 '+Number(r.loss).toFixed(4)}).join('，'):'')+(s.error?'；錯誤：'+s.error:'')}
+  function step4draw(){
+    var p=plan(),wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'確認後開始'}));
+    var dd=drawData();
+    wrap.appendChild(h('div',{'class':'card',id:'gdSummary',text:G.summaryLine(p,{gpu:S.gpu})+'；圖 '+dd.n+' 張（'+(dd.kind==='images'?'你選的圖片':'內建範例')+'），訓練後畫 '+p.draw.sampleK+' 張'}));
+    wrap.appendChild(h('div',{'class':'gd-note',text:'預計時間：依這台實測，沒有事先量過所以不寫數字；訓練後會顯示這次實際用了多久。'}));
+    p.notes.forEach(function(n){wrap.appendChild(h('div',{'class':'gd-note',text:n}))});
+    var nm=h('input',{type:'text',placeholder:'模型名稱（不填會自動取名）','aria-label':'模型名稱',style:'width:220px'});nm.value=S.name;nm.addEventListener('input',function(){S.name=nm.value});
+    wrap.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'名稱 '}),nm]));
+    var startBtn=h('button',{type:'button','class':'pri',id:'gdStart',text:'開始訓練',onclick:start});
+    wrap.appendChild(h('div',{'class':'gd-nav'},[h('button',{type:'button',text:'上一步',onclick:prev}),startBtn]));
+    var msg=h('div',{id:'gdMsg','class':'gd-note'}),stat=h('div',{id:'gdStatus','class':'gd-status',role:'status','aria-live':'polite'}),curve=h('div',{}),smp=h('div',{id:'gdSamples'});
+    wrap.appendChild(msg);wrap.appendChild(stat);wrap.appendChild(curve);wrap.appendChild(smp);
+    function show(s,wall){stat.textContent=drawStatusText(s);curve.textContent='';var rs=(s&&s.records)||[];
+      var sv=lossCurve(rs);if(sv){curve.appendChild(h('div',{'class':'gd-note',text:'損失曲線（越低越好）'}));curve.appendChild(sv)}
+      if(wall!=null)curve.appendChild(h('div',{'class':'gd-note',text:'這次實際用時（這台）：'+(wall/1000).toFixed(1)+' 秒'}));
+      smp.textContent='';
+      if(s&&s.trainImages&&s.trainImages.length){smp.appendChild(h('div',{'class':'gd-note',text:'訓練圖（對照，最多 4 張）'}));smp.appendChild(thumbs(s.trainImages,96,'訓練圖'))}
+      if(s&&s.samples&&s.samples.images&&s.samples.images.length){
+        smp.appendChild(h('div',{'class':'gd-note',id:'gdSampleNote',text:'取樣結果：用訓練後的權重，從雜訊出發，DDIM 去雜訊 '+(s.samples.ddimSteps||10)+' 步，畫了 '+s.samples.images.length+' 張'+(s.samples.finite===false?'（有數值不是有限的，圖不可信）':'')}));
+        smp.appendChild(thumbs(s.samples.images,96,'取樣圖'))}}
+    if(S.run)show(S.run.last,S.run.wall);
+    async function start(){
+      var dd2=drawData(),tok=++S.pollTok,t0=Date.now();startBtn.disabled=true;msg.textContent='送出中…';
+      var nmv=S.name.trim()||('guided_draw_'+Date.now().toString(36));
+      var body={name:nmv,backend:p.backend,steps:p.draw.steps,sampleK:p.draw.sampleK};if(dd2.kind==='images')body.images=dd2.images;else body.seeds=dd2.seeds;
+      var r=await api('POST','/api/diffusion/start',body);
+      if(r.ok===false){msg.textContent=r.error||'開始失敗';startBtn.disabled=false;return}
+      msg.textContent='已開始（後端：'+r.backend+'；步數 '+p.draw.steps+'；圖 '+dd2.n+' 張）';S.run={last:null,wall:null};
+      for(;;){await new Promise(function(res){setTimeout(res,500)});if(tok!==S.pollTok)return;
+        var s=await api('GET','/api/diffusion/status');S.run.last=s;var fin=s&&s.ok!==false&&s.state!=='running';if(fin)S.run.wall=Date.now()-t0;
+        if(tok===S.pollTok&&stat.isConnected)show(s,fin?S.run.wall:null);
+        if(fin||!s||s.ok===false){startBtn.disabled=false;return}}}
+    return wrap}
   function step1(){
     var wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'你想訓練什麼？'}));
     var cards=h('div',{'class':'gd-cards',role:'group','aria-label':'主題'});
     G.TOPICS.forEach(function(t){
-      var off=t.status!=='available',on=S.topic===t.id;
+      var ts=G.topicState(t,S.caps),off=!ts.available,on=S.topic===t.id;
       var c=h('button',{type:'button','class':'gd-card'+(on?' sel':'')+(off?' off':''),'aria-pressed':on?'true':'false','data-topic':t.id,'aria-disabled':off?'true':null,
         onclick:function(){if(off)return;if(S.topic!==t.id){S.topic=t.id;S.ab={};S.moe=false;S.method='sft'}draw()}},
-        [h('span',{'class':'t',text:t.label}),h('span',{'class':'d',text:t.desc}),off?h('span',{'class':'d',text:t.missing}):null]);
+        [h('span',{'class':'t',text:t.label}),h('span',{'class':'d',text:t.desc}),off?h('span',{'class':'d',text:ts.reason}):null]);
       cards.appendChild(c)});
     wrap.appendChild(cards);wrap.appendChild(navRow(!!S.topic));return wrap}
 
   function step2(){
+    if(S.topic==='draw')return step2draw();
     var wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'要讓它學會什麼？（可以都不選，也可以兩個都選）'}));
     var cards=h('div',{'class':'gd-cards',role:'group','aria-label':'能力'});
     G.ABILITIES.forEach(function(a){
@@ -815,6 +915,7 @@ function guidedEntryPanel(){
     if(v.errors.length){var ul=h('div',{'class':'gd-err',role:'alert'});v.errors.slice(0,8).forEach(function(e){ul.appendChild(h('div',{text:'第 '+e.line+' 行：'+e.message}))});if(v.errors.length>8)ul.appendChild(h('div',{text:'還有 '+(v.errors.length-8)+' 行有問題'}));d.appendChild(ul)}
     return d}
   function step3(){
+    if(S.topic==='draw')return step3draw();
     ensureData();var p=plan(),wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'訓練用的資料從哪裡來？'}));
     if(S.topic==='vlm')wrap.appendChild(h('div',{'class':'gd-note',text:'看圖說話：合成影像加文字，用最小視覺編碼器（不是真實照片）。每筆資料帶一個整數「影像種子」，影像位置不計損失，只計助理的回答。'}));
     var tabs=h('div',{'class':'gd-steps',role:'group','aria-label':'資料來源'});
@@ -861,6 +962,7 @@ function guidedEntryPanel(){
     return '狀態：'+(s.state||'未知')+'；已記錄 '+rs.length+' 步'+(rs.length?'；'+rs.map(function(r){return '第 '+r.step+' 步損失 '+Number(r.loss).toFixed(4)}).join('，'):'')+(s.error?'；錯誤：'+s.error:'')}
 
   function step4(){
+    if(S.topic==='draw')return step4draw();
     var p=plan(),wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'確認後開始'}));
     var machine={gpu:S.gpu};
     wrap.appendChild(h('div',{'class':'card',id:'gdSummary',text:G.summaryLine(p,machine)}));

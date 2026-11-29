@@ -147,6 +147,22 @@ def ddim_sample(P, cfg, betas, k, seed):
     return x
 
 
+def unpatchify(x, cfg):
+    """N×pd 的 patch 列還原成 H×W（列優先）攤平串列；與 core/diffusion_core.js 的 unpatchifyGray 同式。"""
+    p, H, W = cfg["patch"], cfg["H"], cfg["W"]
+    gx, gy = W // p, H // p
+    out = [0.0] * (H * W)
+    flat = x.reshape(-1).tolist()
+    k = 0
+    for py in range(gy):
+        for px in range(gx):
+            for iy in range(p):
+                for ix in range(p):
+                    out[(py * p + iy) * W + (px * p + ix)] = flat[k]
+                    k += 1
+    return out
+
+
 def ddim_step_t(x, eh, abar_t, abar_prev):
     x0 = (x - math.sqrt(1 - abar_t) * eh) / math.sqrt(abar_t)
     return math.sqrt(abar_prev) * x0 + math.sqrt(1 - abar_prev) * eh
@@ -185,7 +201,14 @@ def run(job):
         betas = betas_linear(int(job.get("T", 100)))
         with torch.no_grad():
             x0 = ddim_sample(P, cfg, betas, int(smp["k"]), int(smp["seed"]))
-        emit({"event": "sample", "k": int(smp["k"]), "finite": bool(torch.isfinite(x0).all()), "shape": list(x0.shape)})
+        n = int(smp.get("n", 1))
+        imgs, finite = [], True
+        for i in range(n):
+            with torch.no_grad():
+                xi = ddim_sample(P, cfg, betas, int(smp["k"]), int(smp["seed"]) + i)
+            finite = finite and bool(torch.isfinite(xi).all())
+            imgs.append([round(float(v), 4) for v in unpatchify(xi, cfg)])
+        emit({"event": "sample", "k": int(smp["k"]), "n": n, "H": cfg["H"], "W": cfg["W"], "finite": bool(torch.isfinite(x0).all()) and finite, "shape": list(x0.shape), "images": imgs})
     emit({"event": "done", "ok": True, "steps": len(job["items"])})
 
 

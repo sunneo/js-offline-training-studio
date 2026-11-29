@@ -76,6 +76,15 @@ function patchifyGray(img, H, W, p) {
   }
   return out;
 }
+// patch 切分的反向（灰階）：N×pd 的 patch 列還原成 H×W 影像（列優先）
+function unpatchifyGray(x, H, W, p) {
+  const gx = W / p, pd = p * p, out = new Float64Array(H * W);
+  const gy = H / p; let k = 0;
+  for (let py = 0; py < gy; py++) for (let px = 0; px < gx; px++) for (let iy = 0; iy < p; iy++) for (let ix = 0; ix < p; ix++) {
+    out[(py * p + iy) * W + (px * p + ix)] = x[k++];
+  }
+  return out;
+}
 // 高斯亂數（確定性；mulberry32＋Box–Muller，與其他核心同式）
 function rngOf(seed) {
   let a = seed >>> 0;
@@ -108,5 +117,5 @@ function ddimSchedule(T, k) {
   return ts;
 }
 
-return { betasLinear, betasCosine, alphaBars, qSample, predX0, epsMse, ddimStep, sinusoidal, synthGray, patchifyGray, gaussArr, ditDims, ditInit, ddimSchedule };
+return { betasLinear, betasCosine, alphaBars, qSample, predX0, epsMse, ddimStep, sinusoidal, synthGray, patchifyGray, unpatchifyGray, gaussArr, ditDims, ditInit, ddimSchedule };
 });

@@ -112,10 +112,32 @@ async function ditStepDevice(o) {
   const out = { loss: loss, pred: got[1], grads: {} };
   names.forEach((nm, k) => { out.grads[nm] = got[2 + k]; });
   // SGD（主機端）
-  names.forEach((nm) => { const p = getParam(P, nm), g = out.grads[nm]; for (let i = 0; i < p.length; i++) p[i] -= lr * g[i]; setParam(P, nm, p); });
+  if (!o.noUpdate) names.forEach((nm) => { const p = getParam(P, nm), g = out.grads[nm]; for (let i = 0; i < p.length; i++) p[i] -= lr * g[i]; setParam(P, nm, p); });
   return out;
 }
 function getLen(P, nm) { return getParam(P, nm).length; }
 
-return { ditStepDevice, hostParams, paramNames, sinus };
+// DDIM 取樣（η＝0）：用目前的主機端權重 P，從標準常態雜訊開始，steps 步，產生 n 張（種子 seed、seed+1…）。
+// 只做前向（沿用 ditStepDevice 的前向，noUpdate 不改權重；損失與梯度被丟棄）。回傳 { images（n 張，每張 H×W 的陣列）, finite }。
+async function ditSampleDevice(o) {
+  const DCo = (typeof module === 'object' && module.exports) ? require('../core/diffusion_core.js') : root.FaDiffusionCore;
+  const { nn, device, cfg, P, extend } = o;
+  const T = o.T || cfg.T || 100, steps = o.steps || 10, n = o.n || 1, seed = o.seed == null ? 3 : o.seed;
+  const abar = DCo.alphaBars(DCo.betasLinear(T, 1e-4, 0.02));
+  const N = (cfg.H / cfg.patch) * (cfg.W / cfg.patch), pd = cfg.patch * cfg.patch;
+  const ts = DCo.ddimSchedule(T, steps), zeros = new Float32Array(N * pd), images = []; let finite = true;
+  for (let i = 0; i < n; i++) {
+    let x = DCo.gaussArr(seed + i, N * pd, 1);
+    for (let j = 0; j < ts.length; j++) {
+      const t = ts[j], prev = j + 1 < ts.length ? ts[j + 1] : null;
+      const r = await ditStepDevice({ nn, device, cfg, P, xt: Float32Array.from(x), eps: zeros, t, lr: 0, extend, noUpdate: true });
+      x = DCo.ddimStep(x, r.pred, abar[t], prev === null ? 1 : abar[prev]);
+    }
+    for (let k = 0; k < x.length; k++) if (!Number.isFinite(x[k])) finite = false;
+    images.push(Array.from(DCo.unpatchifyGray(x, cfg.H, cfg.W, cfg.patch)));
+  }
+  return { images, finite };
+}
+
+return { ditStepDevice, ditSampleDevice, hostParams, paramNames, sinus };
 });

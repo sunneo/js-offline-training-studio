@@ -16,4 +16,7 @@ check('點工具沿用現有分頁機制（openTab、activate、max 成單獨一
 check('模型類型警告只在真的沒接上才顯示，且是小提示不是橫幅', /var bad=MT_MISSING\|\|!MTYPES\.length/.test(T) && /\.gd-hint\{[^}]*font-size:12px/.test(T));
 check('新增樣式文字不小於 12px', !/\.(gd|gd-[\w-]+|gd-card [\w.-]+)\{[^}]*font-size:(?:[0-9]|1[01])px/.test(T));
 check('選單項目用人話命名（沒有 Close／英文縮寫混入）', ids.length === 10 && !/data-tool[^>]*Close/.test(T));
+check('畫圖畫面有 step2draw、step3draw、step4draw，並從三個步驟分流', /function step2draw\(\)/.test(T) && /function step3draw\(\)/.test(T) && /function step4draw\(\)/.test(T) && /if\(S\.topic==='draw'\)return step2draw\(\)/.test(T) && /if\(S\.topic==='draw'\)return step3draw\(\)/.test(T) && /if\(S\.topic==='draw'\)return step4draw\(\)/.test(T));
+check('畫圖開始呼叫擴散開始與狀態路由，取樣圖與訓練圖用小畫布顯示', /\/api\/diffusion\/start/.test(T) && /\/api\/diffusion\/status/.test(T) && /id:'gdSamples'/.test(T) && /createImageBitmap/.test(T));
+check('畫圖資料：圖片資料夾用整個資料夾選取，圖縮成 8×8 灰階、最多 64 張', /webkitdirectory/.test(T) && /out\.length<64/.test(T));
 console.log(ok + ' passed, ' + bad + ' failed'); process.exit(bad ? 1 : 0);

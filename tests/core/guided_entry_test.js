@@ -11,11 +11,17 @@ check('樹：三個頂層分支（LLM、VLM、Diffusion），LLM 底下有推理
   const ids = G.listNodes(G.TREE).map((n) => n.id);
   ['llm', 'llm.reason', 'llm.moe_tool', 'vlm', 'diffusion'].forEach((x) => assert.ok(ids.indexOf(x) >= 0, '缺 ' + x));
 });
-check('LLM → 推理、LLM → MoE 與 function call、VLM 是 available；其他葉節點都是 missing 且說明缺什麼', () => {
+check('LLM → 推理、LLM → MoE 與 function call、VLM、Diffusion 都是 available；沒有可用的葉節點就必須說明缺什麼', () => {
   const leaves = G.listNodes(G.TREE).filter((n) => n.leaf);
   const avail = leaves.filter((n) => n.status === 'available').map((n) => n.id);
-  assert.deepStrictEqual(avail, ['llm.reason', 'llm.moe_tool', 'vlm']);
+  assert.deepStrictEqual(avail, ['llm.reason', 'llm.moe_tool', 'vlm', 'diffusion']);
   leaves.filter((n) => n.status !== 'available').forEach((n) => assert.ok(n.missing && n.missing.indexOf('尚未提供') === 0, n.id + ' 沒有缺項說明'));
+});
+check('plan(diffusion)：走通，格式 diffusion，說明最小版小型 DiT、灰階、還不能依文字畫（誠實）', () => {
+  const p = G.plan('diffusion');
+  assert.strictEqual(p.ok, true);
+  assert.strictEqual(p.format, 'diffusion');
+  assert.ok(/小型 DiT/.test(p.note) && /灰階/.test(p.note) && /不能依文字/.test(p.note));
 });
 check('plan(llm.reason)：ok，預設格式 think_answer、後端 auto、目標 sft', () => {
   const p = G.plan('llm.reason');

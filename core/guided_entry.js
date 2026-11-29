@@ -14,8 +14,8 @@ const TREE = {
     ] },
     { id: 'vlm', label: 'VLM（視覺語言模型）', status: 'available',
       note: 'VLM＝最小視覺編碼器（patch 線性嵌入＋位置＋線性投影，無注意力）接上語言模型的前置嵌入；影像是合成的（由種子決定的圖樣），不是真實照片。資料每行可帶 "image" 種子；影像位置不計損失，只計助理回覆。只在手動選的 cudaweb 或 cpu-py 上跑；尚未有真實影像或注意力式編碼器。' },
-    { id: 'diffusion', label: 'Diffusion（擴散模型）', status: 'missing',
-      missing: '尚未提供：UNet／DiT 運算（卷積、正規化、時間嵌入）、雜訊排程、取樣迴圈（P7）。' },
+    { id: 'diffusion', label: 'Diffusion（擴散模型）', status: 'available', format: 'diffusion',
+      note: '畫圖＝最小版的小型擴散模型（小型 DiT：8×8 灰階、2 個區塊）：從雜訊一步一步去雜訊（DDIM）畫出圖。目前還不能依文字畫，只會學著畫出像訓練圖的圖樣；影像是灰階小圖，步數太少時畫出來幾乎是雜訊。只在手動選的 cudaweb 或 cpu-py 上跑（能力由伺服器回報）。' },
   ],
 };
 
@@ -83,7 +83,7 @@ function TC() { return (typeof module === 'object' && module.exports) ? require(
 const TOPICS = [
   { id: 'lm', label: '語言模型', desc: '對話、先想再答、呼叫工具', status: 'available' },
   { id: 'vlm', label: '看圖說話', desc: '影像加文字：合成影像加文字，用最小視覺編碼器（不是真實照片）', status: 'available' },
-  { id: 'draw', label: '畫圖', desc: '輸入文字，輸出圖', status: 'missing', missing: '尚未提供：還缺圖像生成需要的運算（卷積、正規化、時間嵌入）、雜訊排程與取樣迴圈。' },
+  { id: 'draw', label: '畫圖', desc: '最小版：學著畫出像訓練圖的小灰階圖（還不能依文字畫）', status: 'available', needsCap: 'diffusion', missing: '尚未提供：伺服器沒有回報擴散訓練路由。' },
 ];
 const ABILITIES = [
   { id: 'think', label: '先想再答', desc: '先寫出思考過程，再給答案' },
@@ -100,28 +100,44 @@ const MOE_CPU_NOTE = '專家混合目前只有處理器（cpu-py）能訓練，�
 // 依能力集合決定資料格式：chat＝一般對話、think_answer＝先想再答、toolcall＝會用工具、think_toolcall＝兩者合用、vlm＝看圖說話
 function formatFor(topic, abilities) {
   if (topic === 'vlm') return 'vlm';
+  if (topic === 'draw') return 'diffusion';
   const a = new Set(abilities || []);
   if (a.has('think') && a.has('tool')) return 'think_toolcall';
   if (a.has('tool')) return 'toolcall';
   if (a.has('think')) return 'think_answer';
   return 'chat';
 }
-const FORMAT_LABEL = { chat: '一般對話', think_answer: '先想再答', toolcall: '會用工具', think_toolcall: '先想再用工具再答', vlm: '看圖說話' };
+const FORMAT_LABEL = { chat: '一般對話', think_answer: '先想再答', toolcall: '會用工具', think_toolcall: '先想再用工具再答', vlm: '看圖說話', diffusion: '畫圖' };
 const FORMAT_FLOW = {
   chat: '使用者問題 → 助理回答',
   think_answer: '使用者問題 → 思考 → 最後回答',
   toolcall: '使用者問題 → 呼叫工具 → 工具結果 → 最後回答',
   think_toolcall: '使用者問題 → 思考 → 呼叫工具 → 工具結果 → 最後回答',
   vlm: '影像（合成種子）加使用者問題 → 助理回答',
+  diffusion: '雜訊 → 一步一步去雜訊（DDIM）→ 圖',
 };
 
+// 主題可不可用：有 needsCap 的主題看伺服器回報的能力（caps[needsCap] 的 cpuPy 或 cudaweb 為真）；沒回報就說明原因，不猜。
+function topicState(t, caps) {
+  if (!t.needsCap) return { available: t.status === 'available', reason: t.status === 'available' ? null : t.missing };
+  const c = caps && caps[t.needsCap];
+  if (!c) return { available: false, reason: '尚未取得伺服器的能力回報（這個版本的伺服器沒有' + t.label + '的訓練路由）。' };
+  if (!c.cpuPy && !c.cudaweb) return { available: false, reason: '尚未提供：伺服器回報' + t.label + '的訓練路由兩個後端都沒接上。' };
+  return { available: true, reason: null };
+}
+// 畫圖可用的後端（依能力）：cudaweb（顯示卡）、cpu-py（處理器）
+function drawBackends(caps) { const c = (caps && caps.diffusion) || {}; const out = []; if (c.cudaweb) out.push('cudaweb'); if (c.cpuPy) out.push('cpu-py'); return out; }
+// 畫圖的內建小範例：8 張合成灰階圖樣（種子 1 到 8）。灰階公式與 diffusion_core.synthGray 相同（測試對拍），讓畫面不必另外載入擴散核心就能預覽。
+function drawSampleSeeds() { return [1, 2, 3, 4, 5, 6, 7, 8]; }
+function synthGray(seed, H, W) { const out = new Array(H * W); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) out[y * W + x] = ((7 * y + 13 * x + 31 * seed) % 255) / 255 - 0.5; return out; }
 // 選擇結果。sel：{ topic, abilities:[], moe:bool, methods:[], backend, train, caps }。
 // caps 是伺服器回報的能力（GET /api/llmfull/capabilities 的 { moe:{ cpuPy, cudaweb } }）；沒有 caps 或旗標都沒開＝專家混合的訓練路由沒接，據實說明。
 function planGuided(sel) {
   const s = sel || {};
   const topic = TOPICS.find((t) => t.id === s.topic);
   if (!topic) return { ok: false, error: '請先選一個主題' };
-  if (topic.status !== 'available') return { ok: false, topic: topic, missing: topic.missing };
+  const ts = topicState(topic, s.caps);
+  if (!ts.available) return { ok: false, topic: topic, missing: ts.reason };
   const abilities = (s.abilities || []).filter((x) => ABILITIES.some((a) => a.id === x));
   const methodsIn = (s.methods && s.methods.length ? s.methods : ['sft']).filter((x) => METHODS.some((m) => m.id === x));
   if (!methodsIn.length) return { ok: false, topic: topic, error: '訓練方式請選基礎、偏好對比或獎勵其中之一' };
@@ -136,6 +152,12 @@ function planGuided(sel) {
   if (moeOn && !routeWired) notes.push(MOE_NOTE);
   if (moeOn && routeWired && !moeGpu) notes.push(MOE_CPU_NOTE);
   const backend = moeOn && routeWired && !moeGpu ? 'cpu-py' : (s.backend || 'cudaweb');
+  if (topic.id === 'draw') {
+    const bks = drawBackends(s.caps), be = bks.indexOf(s.backend) >= 0 ? s.backend : bks[0];
+    const steps = Math.max(1, Math.min(300, parseInt(s.steps, 10) || 60)), sampleK = Math.max(1, Math.min(8, parseInt(s.sampleK, 10) || 4));
+    return { ok: true, topic: topic, abilities: [], format: 'diffusion', formatLabel: FORMAT_LABEL.diffusion, flow: FORMAT_FLOW.diffusion, objectives: ['sft'], unsupported: [], startBlocked: null,
+      backend: be, backends: bks, moe: null, routeWired: true, notes: [findNode(TREE, 'diffusion').note], draw: { steps: steps, sampleK: sampleK }, train: Object.assign({}, REASON_DEFAULTS.train, { steps: steps }) };
+  }
   const unsupported = methodsIn.filter((m) => !METHODS.find((x) => x.id === m).wired);
   return {
     ok: true, topic: topic, abilities: abilities, format: format, formatLabel: FORMAT_LABEL[format], flow: FORMAT_FLOW[format],
@@ -260,5 +282,5 @@ function previewSegments(rec) {
   return out;
 }
 
-return { TREE, listNodes, findNode, plan, REASON_DEFAULTS, formatThinkAnswer, parseThinkAnswer, TOPICS, ABILITIES, METHODS, MOE_NOTE, MOE_CPU_NOTE, FORMAT_LABEL, FORMAT_FLOW, formatFor, planGuided, summaryLine, buildRecord, sampleRecords, toJsonl, validateJsonl, previewSegments };
+return { TREE, listNodes, findNode, plan, REASON_DEFAULTS, formatThinkAnswer, parseThinkAnswer, TOPICS, topicState, drawBackends, drawSampleSeeds, synthGray, ABILITIES, METHODS, MOE_NOTE, MOE_CPU_NOTE, FORMAT_LABEL, FORMAT_FLOW, formatFor, planGuided, summaryLine, buildRecord, sampleRecords, toJsonl, validateJsonl, previewSegments };
 });
