@@ -208,6 +208,20 @@ fn main(@builtin(workgroup_id) w: vec3<u32>, @builtin(local_invocation_id) l: ve
   }
 }
 `;
+// 非因果版本（B1）：同一演算法，只把因果遮罩拿掉（每個 (i,h) 對所有 j 做 softmax；反向 dK、dV 對所有 i 累加）。
+// 由基礎核心的文字替換而來，結構體與 uniform 不變（16 位元組），所以呼叫端只換核心、不換參數。替換找不到就丟錯（不靜默）。
+function noncausalWGSL(s, reps) {
+  let out = s;
+  for (const [a, b] of reps) {
+    if (out.indexOf(a) < 0) throw new Error('非因果替換找不到：' + a);
+    out = out.split(a).join(b);
+  }
+  if (/<= i|>= j/.test(out)) throw new Error('非因果替換後仍有因果遮罩');
+  return out;
+}
+const WGSL_ATTN_FWD_NC = noncausalWGSL(WGSL_ATTN_FWD, [['j <= i;', 'j < u.T;'], ['if (j <= i) {', 'if (true) {']]);
+const WGSL_ATTN_BWD_KV_NC = noncausalWGSL(WGSL_ATTN_BWD_KV, [['if (i >= j) {', 'if (true) {']]);
+const WGSL_ATTN_BWD_Q_NC = noncausalWGSL(WGSL_ATTN_BWD_Q, [['j <= i;', 'j < u.T;']]);
 const WGSL_RMS_BWD = `
 struct P { T: u32, d: u32, eps: f32 }
 @group(0) @binding(0) var<storage, read> dy: array<f32>;
@@ -690,5 +704,5 @@ fn main(@builtin(workgroup_id) w: vec3<u32>, @builtin(local_invocation_id) l: ve
 `;
 const WGSL_ATTN_BWD_KV_DI_V4_HP = hpVariant(WGSL_ATTN_BWD_KV_DI_V4);
 
-module.exports = { trainStepDevice, WGSL_CAST16, WGSL_ATTN_FWD, WGSL_ATTN_BWD_KV, WGSL_ATTN_BWD_Q, WGSL_RMS_BWD, WGSL_RMS_BWD_PAR, WGSL_ATTN_BWD_KV_DI_V4, WGSL_ATTN_BWD_KV_DI_V4_HP, WGSL_MLP_BWD,
+module.exports = { trainStepDevice, WGSL_CAST16, WGSL_ATTN_FWD, WGSL_ATTN_BWD_KV, WGSL_ATTN_BWD_Q, WGSL_ATTN_FWD_NC, WGSL_ATTN_BWD_KV_NC, WGSL_ATTN_BWD_Q_NC, WGSL_RMS_BWD, WGSL_RMS_BWD_PAR, WGSL_ATTN_BWD_KV_DI_V4, WGSL_ATTN_BWD_KV_DI_V4_HP, WGSL_MLP_BWD,
   WGSL_TRANSPOSE_TH, WGSL_ATTN_FWD_KT, WGSL_ATTN_BWD_Q_VT, WGSL_ATTN_BWD_KV_DI, WGSL_ATTN_FWD_KT_HP, WGSL_ATTN_BWD_Q_VT_HP, WGSL_ATTN_BWD_KV_DI_HP, hpVariant, attnFwdRef, attnBwdRef, rmsBwdRef, mlpBwdRef };

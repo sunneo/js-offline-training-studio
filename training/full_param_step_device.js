@@ -201,10 +201,11 @@ function dispatchAttn(b, spec, prodCode, hpCode, bufs, T, H, hd, sc) {
 }
 function extend(b, G) {
   const r = {};
-  r.attnFwd = (q, k, v, T, H, hd) => {
+  // causal（預設 true）：false＝非因果（每個 (i,h) 對所有 j 做 softmax）。B1：只換核心，參數不變。
+  r.attnFwd = (q, k, v, T, H, hd, causal = true) => {
     const ao = b.alloc(T * H * hd), pm = b.alloc(H * T * T);
     const uni = new ArrayBuffer(16); new Uint32Array(uni, 0, 3).set([T, H, hd]); new Float32Array(uni, 12, 1)[0] = 1 / Math.sqrt(hd);
-    b.dispatchRaw(TS.WGSL_ATTN_FWD, [q.buf, k.buf, v.buf, ao.buf, pm.buf], uni, T * H);   // 一個 (i,h) 一個工作群組
+    b.dispatchRaw(causal ? TS.WGSL_ATTN_FWD : TS.WGSL_ATTN_FWD_NC, [q.buf, k.buf, v.buf, ao.buf, pm.buf], uni, T * H);   // 一個 (i,h) 一個工作群組
     return { ao: ao, pm: pm };
   };
   // K 轉置（[T][H·hd] → [H][hd][T]）：在 K 投影輸出端做一次（佈局改善：分數點積合併讀取）
@@ -221,11 +222,11 @@ function extend(b, G) {
     dispatchAttn(b, G, TS.WGSL_ATTN_FWD_KT, TS.WGSL_ATTN_FWD_KT_HP, [q.buf, kt.buf, v.buf, ao.buf, pm.buf], T, H, hd, 1 / Math.sqrt(hd));
     return { ao: ao, pm: pm };
   };
-  r.attnBwd = (dao, q, k, v, ao, pm, T, H, hd) => {
+  r.attnBwd = (dao, q, k, v, ao, pm, T, H, hd, causal = true) => {
     const uni = new ArrayBuffer(16); new Uint32Array(uni, 0, 3).set([T, H, hd]); new Float32Array(uni, 12, 1)[0] = 1 / Math.sqrt(hd);
     const dk = b.alloc(T * H * hd), dv = b.alloc(T * H * hd), dq = b.alloc(T * H * hd);
-    b.dispatchRaw(TS.WGSL_ATTN_BWD_KV, [q.buf, v.buf, dao.buf, pm.buf, ao.buf, dk.buf, dv.buf], uni, T * H);   // 一個 (j,h) 一個工作群組
-    b.dispatchRaw(TS.WGSL_ATTN_BWD_Q, [k.buf, v.buf, dao.buf, pm.buf, ao.buf, dq.buf], uni, T * H);   // 一個 (i,h) 一個工作群組
+    b.dispatchRaw(causal ? TS.WGSL_ATTN_BWD_KV : TS.WGSL_ATTN_BWD_KV_NC, [q.buf, v.buf, dao.buf, pm.buf, ao.buf, dk.buf, dv.buf], uni, T * H);   // 一個 (j,h) 一個工作群組
+    b.dispatchRaw(causal ? TS.WGSL_ATTN_BWD_Q : TS.WGSL_ATTN_BWD_Q_NC, [k.buf, v.buf, dao.buf, pm.buf, ao.buf, dq.buf], uni, T * H);   // 一個 (i,h) 一個工作群組
     return { dq: dq, dk: dk, dv: dv };
   };
   // 反向（V 已有轉置佈局 vt）：dQ 改讀 vt（lane 沿 j 合併）；dK、dV 仍用原 v
