@@ -647,7 +647,9 @@
                         // 續訓一律沿用檢查點的後端（兩後端數值不逐位相同，中途換後端會破壞續訓的逐位一致）
                         if (body.resume && backend === 'auto') backend = LF.backend || 'cudaweb';
                         if (backend === 'cudaweb' && !gate.listed) return bad(409, '不能用 cudaweb：' + gate.reason);
-                        if (body.resume && backend === 'cpu-py') return bad(409, 'cpu-py 的續訓尚未接上（檢查點目前只在主行程的資料夾，見 PLAN）');
+                        // cpu-py 續訓：沿用上一個 cpu-py 作業的檢查點（主行程保管），後端必須與上一次相同
+                        if (body.resume && backend === 'cpu-py' && LF.backend !== 'cpu-py') return bad(409, '上一次訓練不是 cpu-py，不能用 cpu-py 續訓（續訓要沿用同一後端）');
+                        if (body.resume && backend === 'cpu-py' && !LF.jobId) return bad(409, '沒有可續訓的 cpu-py 作業（先跑完一次 cpu-py 訓練）');
                         // 協作（cudaweb＋cpu-py）：開關＝請求的 coop.enabled，沒有就用已存的偏好（預設關）。自動模式不含協作（只留 A）。
                         // 只有硬條件會擋（缺後端、缺 WebGPU、沒有桌面版主行程），都附具體原因；沒有傳輸成本比例閘門。
                         const coopPref = HCP.normalize(((h.prefsGet && h.prefsGet()) || {}).heteroCoop);
@@ -669,10 +671,17 @@
                         } catch (e) { return bad(400, String((e && e.message) || e)); }
                         if (!Array.isArray(body.rows) && !String(body.trainText || '').trim()) return bad(400, '請提供訓練資料（每行一筆 messages 或 text 的 jsonl）');
                         if (!data.rows.length) return bad(400, '資料沒有可用的列（共 ' + data.lines + ' 行，略過 ' + data.skipped + ' 行）');
-                        if (body.resume && !LF.checkpoint) return bad(409, '沒有可續訓的檢查點（先跑完一次訓練）');
+                        if (body.resume && backend !== 'cpu-py' && !LF.checkpoint) return bad(409, '沒有可續訓的檢查點（先跑完一次訓練）');
                         // P2：續訓時，讀取器的起點窗口數必須等於檢查點的 next_batch（兩邊位置一致才接得上）
                         if (body.resume && body.dataStart && LF.checkpoint && Number(body.dataStart.windows) !== Number(LF.checkpoint.ckpt.next_batch)) return bad(409, '讀取位置與檢查點不一致：讀取器窗口 ' + body.dataStart.windows + '，檢查點 next_batch ' + LF.checkpoint.ckpt.next_batch);
                         const note = { rows: data.rows.length, skipped: data.skipped, lines: data.lines, steps: job.steps, seed: job.seed, rowsWindow: job.cfg.T + 1 };
+                        // 損失遮罩（messages 資料只計助理回覆）：cudaweb 的 GPU 步還沒有忽略標籤（需 js-gpgpu 上游），不能靜默忽略遮罩。
+                        // 有遮罩時：自動模式改走 cpu-py；手動指定 cudaweb 直接拒絕並說明原因。
+                        // 只有真的有被遮的位置（至少一個 0）才算有遮罩；全 1 等同沒有遮罩（text 資料就是全 1）
+                        const hasMask = Array.isArray(data.masks) && !Array.isArray(body.rows) && data.masks.some((mk) => mk.some((x) => x === 0));
+                        let maskRouted = false;
+                        if (hasMask && backend === 'cudaweb') return bad(409, 'cudaweb 尚不支援損失遮罩（只計助理回覆）：GPU 的交叉熵核心沒有忽略標籤，需要 js-gpgpu 上游改動；請改用 cpu-py');
+                        if (hasMask && backend === 'auto' && !body.resume) { backend = 'cpu-py'; maskRouted = true; }
                         // 自動模式：新訓練才做短暫試跑（各後端 LFA.TRIAL 步、去冷啟動取中位數），結果依（規模、GPU、版本）快取；手動指定的後端不經這裡
                         let selection = null;
                         if (backend === 'auto') {
@@ -743,8 +752,9 @@
                             finally { LF.state = 'idle'; }
                             backend = selection.backend;
                             log('llm_full 自動選後端：' + backend + '（' + selection.reason + '）');
-                        } else if (!body.resume) selection = { mode: 'manual', backend: backend, reason: '使用者手動指定' };
+                        } else if (!body.resume) selection = maskRouted ? { mode: 'auto', backend: 'cpu-py', reason: '損失遮罩（只計助理回覆）：cudaweb 尚不支援，自動改用 cpu-py' } : { mode: 'manual', backend: backend, reason: '使用者手動指定' };
                         LF.selection = selection;
+                        const prevCpuJobId = LF.jobId;   // cpu-py 續訓要用的上一個作業（下面會清空 LF.jobId）
                         LF.name = name; LF.backend = backend; LF.records = []; LF.error = null; LF.ckpt = null; LF.jobId = null;
                         // 協作執行：cudaweb（渲染行程的 WebGPU）＋cpu-py（主行程的工作者）；排程由 hetero_step 負責（逾時移走、探測回線），檢查點為 float64＋分派紀錄
                         const startCoop = async (G) => {
@@ -803,7 +813,7 @@
                         }
                         // cpu-py：工作檔（初始權重、資料列、超參數）交給主行程，由 llm_full_cpu.py 跑
                         if (!h.desktop) return bad(400, NOT_DESKTOP);
-                        const r = await callHost('studio_llmfull_start', { name, job, rows: data.rows, initB64: initB64Of(init) }, 60000);
+                        const r = await callHost('studio_llmfull_start', { name, job, rows: data.rows, masks: hasMask ? data.masks : null, initB64: initB64Of(init), resumeJobId: body.resume ? prevCpuJobId : null }, 60000);
                         if (r.ok === false) return bad(409, r.error);
                         LF.jobId = r.jobId; LF.state = 'running'; log('llm_full（cpu-py）開始：' + name + '，' + job.steps + ' 步');
                         return ok(Object.assign({ started: true, backend: 'cpu-py', jobId: r.jobId }, note));

@@ -179,7 +179,8 @@ function mk(desktop, hostOps) {
   check('執行期取不到：cudaweb 不可用且原因含具體錯誤', !!cwF && cwF.available === false && /取不到執行期/.test(cwF.reason), cwF);
   // llm_full：cudaweb 路由（假的 GPU）與 cpu-py 路由（假的主行程）
   const LFT = 'trainText';
-  const LFdata = '{"text":"你好世界"}\n{"messages":[{"role":"user","content":"嗨"},{"role":"assistant","content":"你好"}]}\n';
+  // 只用 text 列：cudaweb 尚不支援損失遮罩（messages 會被遮罩），這裡測的是路由與閘門
+  const LFdata = '{"text":"你好世界"}\n{"text":"嗨你好"}\n';
   const lf0 = mk(true, { studio_probe: () => ({ ok: true, backends: [] }), studio_select: () => ({ ok: false, chosen: null, reason: 'x' }) });
   r = await lf0.req('POST', '/api/llmfull/start', { name: 'lf1', backend: 'cudaweb', trainText: LFdata, steps: 2, cfg: { V: 258, d: 8, L: 1, H: 2, kvH: 1, F: 16, T: 4 } });
   check('llm_full：沒有 WebGPU 裝置時 cudaweb 拒絕並寫原因', r.s === 409 && /cudaweb 不可用/.test(r.j.error), r.j);

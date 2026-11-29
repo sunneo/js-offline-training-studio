@@ -7,7 +7,8 @@ const { createServer } = require('../../host/studio_server_core.js');
 let ok = 0, bad = 0;
 const check = (name, c, d) => { if (c) { ok++; console.log('ok   ' + name); } else { bad++; console.log('FAIL ' + name + (d === undefined ? '' : ' ' + JSON.stringify(d).slice(0, 300))); } };
 
-const LFdata = '{"text":"你好世界"}\n{"messages":[{"role":"user","content":"嗨"},{"role":"assistant","content":"你好"}]}\n';
+// 只用 text 列：cudaweb 尚不支援損失遮罩（messages 會被遮罩），這裡測的是路由與閘門，不是遮罩
+const LFdata = '{"text":"你好世界"}\n{"text":"嗨你好"}\n';
 const CFG = { V: 258, d: 8, L: 1, H: 2, kvH: 1, F: 16, T: 4 };
 // 工作者回報的佈局必須與協調端的參數順序一致（與 initTensorList 相同）
 const LFD = require('../../core/llm_full_data.js');

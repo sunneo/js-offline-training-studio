@@ -355,7 +355,18 @@ function createStudioHost(d) {
     if (typeof p.initB64 === 'string' && p.initB64) fs.writeFileSync(initPath, Buffer.from(p.initB64, 'base64'));
     else fs.writeFileSync(initPath, Buffer.from(CKc.encodeTensors(LFD.initTensorList(p.init || {}))));
     fs.writeFileSync(rowsPath, JSON.stringify(p.rows));
-    const job = Object.assign({}, p.job, { rows_file: rowsPath, init_file: initPath, out_dir: outDir, resume_dir: null });
+    // 損失遮罩（每列長 T，與 rows 同列數）：有給才寫檔；llm_full_cpu.py 依 masks_file 把被遮位置的標籤設為 -100
+    const extra = {};
+    if (Array.isArray(p.masks)) { const mp = P.join(dir, 'masks.json'); fs.writeFileSync(mp, JSON.stringify(p.masks)); extra.masks_file = mp; }
+    // 續訓：沿用上一個 cpu-py 作業存出的檢查點（它的 ckpt 資料夾）；上一個作業必須已完成並存出檢查點
+    let resumeDir = null;
+    if (p.resumeJobId) {
+      const prev = llmFullJobs.get(String(p.resumeJobId));
+      if (!prev) return { ok: false, error: '找不到要續訓的 cpu-py 作業：' + p.resumeJobId };
+      if (prev.state !== 'done' || !prev.ckpt || !prev.ckpt.dir) return { ok: false, error: '上一個 cpu-py 作業還沒有完成並存出檢查點（狀態：' + prev.state + '）' };
+      resumeDir = prev.ckpt.dir;
+    }
+    const job = Object.assign({}, p.job, extra, { rows_file: rowsPath, init_file: initPath, out_dir: outDir, resume_dir: resumeDir });
     const jobPath = P.join(dir, 'job.json'); fs.writeFileSync(jobPath, JSON.stringify(job));
     const hWrote = Date.now();
     const py = await extPython({}, 'llm_full');
