@@ -418,14 +418,30 @@ async function fullParamStepDevice(o) {
   const lossRows = [];
   const logitsOut = [];
   const returnLogits = !!o.returnLogits, dlOverride = o.dlOverride || null;
+  // B2-2：外部嵌入前置（視覺詞元）。o.prefixes[k]＝Float32Array（N·d，LM 維度），接在文字嵌入之前；沒有就是 null（與舊行為相同）。
+  // 前置列不參與嵌入表的梯度；前置列的梯度（dh 的前 N·d 個值）在步末一併讀回（prefixGrads）。
+  const prefixes = o.prefixes || null;
+  const prefRefs = [];
   for (const [k, tokens] of seqs.entries()) {
-    const T = tokens.length - 1, inp = tokens.slice(0, T), tgt = tokens.slice(1);
-    // 嵌入查表：h[t] = emb[inp[t]]（gather）；反向用同一份 CSR 做 scatter-add
+    const Tt = tokens.length - 1, inpT = tokens.slice(0, Tt), tgtT = tokens.slice(1);
+    const pref = prefixes ? prefixes[k] : null;
+    const N = pref ? pref.length / d : 0;
+    if (pref && pref.length !== N * d) throw new Error('prefixes[' + k + ']：長度須為 N·d（d＝' + d + '）');
+    const T = N + Tt;   // 本序列的列數（前置＋文字）；沒有前置時 T＝Tt
+    const inp = N ? new Array(N).fill(0).concat(inpT) : inpT;
+    // 目標：前置最後一列預測文字第 0 個 token；第 N+t 列預測 tgtT[t]；其餘前置列是 0（被遮）
+    const tgt = N ? Array.from({ length: T }, (_, p) => (p === N - 1 ? inpT[0] : (p >= N ? tgtT[p - N] : 0))) : tgtT;
+    // 嵌入查表：h[t] = emb[inp[t]]（gather）；反向用文字列的 CSR 做 scatter-add（前置時位置加 N，前置列不進嵌入表）
     const idsH = B.uploadU32(Uint32Array.from(inp));
-    const csr = embCsr(inp, V);
-    const offH = B.uploadU32(csr.off), posH = B.uploadU32(csr.pos);
+    const csr = embCsr(inpT, V);
+    const offH = B.uploadU32(csr.off), posH = B.uploadU32(N ? Uint32Array.from(csr.pos, (p) => p + N) : csr.pos);
     let h = B.alloc(T * d);
     { const uni = new ArrayBuffer(16); new Uint32Array(uni).set([T, d, V, 0]); B.dispatchRaw(WGSL_EMB_GATHER, [S.P['emb'].buf, idsH.buf, h.buf], uni, Math.ceil(T * d / 64)); }
+    if (N) {   // h ＝ 文字列的嵌入 ⊙ 文字遮罩 ＋ 前置列（前置列的 gather 結果被遮掉）
+      const maskT = new Float32Array(T * d), preV = new Float32Array(T * d);
+      for (let p = 0; p < T; p++) for (let c = 0; c < d; c++) { if (p >= N) maskT[p * d + c] = 1; else preV[p * d + c] = pref[p * d + c]; }
+      h = B.axpy(B.mul(h, B.upload(maskT)), B.upload(preV), 1);
+    }
     const cache = [];
     for (let l = 0; l < L; l++) {
       const pre = 'L' + l + '.'; const P = (k) => S.P[pre + k], c = { hIn: h };
@@ -466,7 +482,7 @@ async function fullParamStepDevice(o) {
       continue;
     }
     // 損失遮罩：dl（已含 1/分母）逐列乘 0／1，被遮的列梯度為 0；分母＝計入位置數（沒有遮罩時就是 T，與舊行為相同）
-    const mk = lossMaskFor(lossMasks, k, T);
+    const mk = N ? { w: Array.from({ length: T }, (_, p) => (p >= N - 1 ? 1 : 0)), cnt: Tt + 1 } : lossMaskFor(lossMasks, k, T);
     const ce = B.crossEntropy(logits, B.uploadU32(Uint32Array.from(tgt)), T, V, mk ? (mk.cnt > 0 ? 1 / mk.cnt : 0) : 1 / T);
     // dlOverride（後訓練用）：外部給的逐序列 dlogits（T×V，呼叫端已乘 K，使 1/K 平均後等於總和梯度），取代交叉熵的 dl
     let dl;
@@ -513,7 +529,8 @@ async function fullParamStepDevice(o) {
       dh = B.axpy(X.rmsnormBwd(dn1, c.hIn, P('n1'), T, d, EPS), dh1, 1);
       B.flush();   // 分段提交：每層反向送出一段
     }
-    // 嵌入輸入梯度：onehotᵀ · dh
+    if (N) prefRefs.push({ buf: dh, N: N, idx: k });   // 前置列梯度：dh 的前 N·d 個值（步末讀回）
+    // 嵌入輸入梯度：onehotᵀ · dh（前置時位置已加 N，只累加文字列）
     const gE = B.alloc(V * d);
     { const uni = new ArrayBuffer(16); new Uint32Array(uni).set([T, d, V, 0]); B.dispatchRaw(WGSL_EMB_SCATTER, [dh.buf, offH.buf, posH.buf, gE.buf], uni, V); }
     accum('emb', gE);
@@ -537,10 +554,12 @@ async function fullParamStepDevice(o) {
     const specsG = lossRows.map((r) => [r.rows, r.T]);
     specsG.push([total, 1]);
     for (const nm of names) specsG.push([gavg[nm], S.P[nm].n]);
+    for (const p of prefRefs) specsG.push([p.buf, p.N * d]);
     const outG = await B.read(specsG);
     let lossG = 0; lossRows.forEach((r, k) => { lossG += seqLossOf(r, outG[k]) / K; });
     const grads = {}; names.forEach((nm, k) => { grads[nm] = outG[lossRows.length + 1 + k]; });
-    return { loss: lossG, gradNorm: Math.sqrt(outG[lossRows.length][0]), grads: grads, applied: false, ms: (typeof performance !== 'undefined' ? performance : Date).now() - t0, stats: B.stats || null };
+    const prefixGrads = prefRefs.map((p, j) => ({ k: p.idx, grad: outG[lossRows.length + 1 + names.length + j] }));
+    return { loss: lossG, gradNorm: Math.sqrt(outG[lossRows.length][0]), grads: grads, prefixGrads: prefixGrads, applied: false, ms: (typeof performance !== 'undefined' ? performance : Date).now() - t0, stats: B.stats || null };
   }
   const coef = X.clipCoef(total, clip);
   // 梯度乘裁剪係數：廣播 coef（n×1 · 1×1 → n×1）後逐元素相乘
@@ -559,11 +578,13 @@ async function fullParamStepDevice(o) {
   }
   // 步末讀回：損失列與總平方和（每次讀回都要等 GPU 把這一步算完）
   const specs = lossRows.map((r) => [r.rows, r.T]); specs.push([total, 1]);
+  for (const p of prefRefs) specs.push([p.buf, p.N * d]);
   const outs = await B.read(specs);
   let loss = 0; lossRows.forEach((r, k) => { loss += seqLossOf(r, outs[k]) / K; });
   S.t = t;
   const ms = (typeof performance !== 'undefined' ? performance : Date).now() - t0;
-  return { loss: loss, gradNorm: Math.sqrt(outs[lossRows.length][0]), ms: ms, stats: B.stats || null };
+  const prefixGrads = prefRefs.map((p, j) => ({ k: p.idx, grad: outs[lossRows.length + 1 + j] }));
+  return { loss: loss, gradNorm: Math.sqrt(outs[lossRows.length][0]), prefixGrads: prefixGrads, ms: ms, stats: B.stats || null };
 }
 
 // 檢查點（GPU 路徑）：把常駐的參數、m、v 與步數讀回 CPU（只在存檔時做，不在訓練迴圈裡）。
