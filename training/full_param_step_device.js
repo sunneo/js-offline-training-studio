@@ -216,10 +216,12 @@ function extend(b, G) {
     return dst;
   };
   // 前向（K 已是轉置佈局 kt）：同 attnFwd，只換分數讀取的佈局
-  r.attnFwdKt = (q, kt, v, T, H, hd) => {
+  // causal（預設 true）：false 改用非因果的轉置佈局核心（B2-1）；參數與佈局不變。
+  r.attnFwdKt = (q, kt, v, T, H, hd, causal = true) => {
     const ao = b.alloc(T * H * hd), pm = b.alloc(H * T * T);
     const uni = new ArrayBuffer(16); new Uint32Array(uni, 0, 3).set([T, H, hd]); new Float32Array(uni, 12, 1)[0] = 1 / Math.sqrt(hd);
-    dispatchAttn(b, G, TS.WGSL_ATTN_FWD_KT, TS.WGSL_ATTN_FWD_KT_HP, [q.buf, kt.buf, v.buf, ao.buf, pm.buf], T, H, hd, 1 / Math.sqrt(hd));
+    if (causal) dispatchAttn(b, G, TS.WGSL_ATTN_FWD_KT, TS.WGSL_ATTN_FWD_KT_HP, [q.buf, kt.buf, v.buf, ao.buf, pm.buf], T, H, hd, 1 / Math.sqrt(hd));
+    else dispatchAttn(b, G, TS.WGSL_ATTN_FWD_KT_NC, TS.WGSL_ATTN_FWD_KT_NC_HP, [q.buf, kt.buf, v.buf, ao.buf, pm.buf], T, H, hd, 1 / Math.sqrt(hd));
     return { ao: ao, pm: pm };
   };
   r.attnBwd = (dao, q, k, v, ao, pm, T, H, hd, causal = true) => {
@@ -230,14 +232,16 @@ function extend(b, G) {
     return { dq: dq, dk: dk, dv: dv };
   };
   // 反向（V 已有轉置佈局 vt）：dQ 改讀 vt（lane 沿 j 合併）；dK、dV 仍用原 v
-  r.attnBwdVt = (dao, q, k, v, vt, ao, pm, T, H, hd) => {
+  r.attnBwdVt = (dao, q, k, v, vt, ao, pm, T, H, hd, causal = true) => {
     const uni = new ArrayBuffer(16); new Uint32Array(uni, 0, 3).set([T, H, hd]); new Float32Array(uni, 12, 1)[0] = 1 / Math.sqrt(hd);
     const dk = b.alloc(T * H * hd), dv = b.alloc(T * H * hd), dq = b.alloc(T * H * hd);
     const dio = b.alloc(H * T);   // 每列的 di（[H][T]）：dQ 核心寫入，dK／dV 核心讀取（不再每個 (j,h) 重算）
     // 順序：先 dQ（寫 dio、dq），再 dK／dV（讀 dio）；同一批次的派發依序執行
-    dispatchAttn(b, G, TS.WGSL_ATTN_BWD_Q_VT, TS.WGSL_ATTN_BWD_Q_VT_HP, [k.buf, vt.buf, dao.buf, pm.buf, ao.buf, dq.buf, dio.buf], T, H, hd, 1 / Math.sqrt(hd));
+    if (causal) dispatchAttn(b, G, TS.WGSL_ATTN_BWD_Q_VT, TS.WGSL_ATTN_BWD_Q_VT_HP, [k.buf, vt.buf, dao.buf, pm.buf, ao.buf, dq.buf, dio.buf], T, H, hd, 1 / Math.sqrt(hd));
+    else dispatchAttn(b, G, TS.WGSL_ATTN_BWD_Q_VT_NC, TS.WGSL_ATTN_BWD_Q_VT_NC_HP, [k.buf, vt.buf, dao.buf, pm.buf, ao.buf, dq.buf, dio.buf], T, H, hd, 1 / Math.sqrt(hd));
     const daoT = r.transposeTH(dao, T, H, hd);   // dao 轉置（[H][hd][T]）：dK／dV 第一階段 lane 沿 i 合併讀取
-    dispatchAttn(b, G, TS.WGSL_ATTN_BWD_KV_DI, TS.WGSL_ATTN_BWD_KV_DI_V4_HP, [q.buf, v.buf, dao.buf, pm.buf, dio.buf, dk.buf, dv.buf, daoT.buf], T, H, hd, 1 / Math.sqrt(hd));
+    if (causal) dispatchAttn(b, G, TS.WGSL_ATTN_BWD_KV_DI, TS.WGSL_ATTN_BWD_KV_DI_V4_HP, [q.buf, v.buf, dao.buf, pm.buf, dio.buf, dk.buf, dv.buf, daoT.buf], T, H, hd, 1 / Math.sqrt(hd));
+    else dispatchAttn(b, G, TS.WGSL_ATTN_BWD_KV_DI_NC, TS.WGSL_ATTN_BWD_KV_DI_V4_NC_HP, [q.buf, v.buf, dao.buf, pm.buf, dio.buf, dk.buf, dv.buf, daoT.buf], T, H, hd, 1 / Math.sqrt(hd));
     return { dq: dq, dk: dk, dv: dv };
   };
   // RMSNorm 反向：rows 列、寬度 width（qk-norm 時 rows＝T·頭數、width＝hd）

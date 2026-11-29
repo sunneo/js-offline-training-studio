@@ -704,5 +704,14 @@ fn main(@builtin(workgroup_id) w: vec3<u32>, @builtin(local_invocation_id) l: ve
 `;
 const WGSL_ATTN_BWD_KV_DI_V4_HP = hpVariant(WGSL_ATTN_BWD_KV_DI_V4);
 
-module.exports = { trainStepDevice, WGSL_CAST16, WGSL_ATTN_FWD, WGSL_ATTN_BWD_KV, WGSL_ATTN_BWD_Q, WGSL_ATTN_FWD_NC, WGSL_ATTN_BWD_KV_NC, WGSL_ATTN_BWD_Q_NC, WGSL_RMS_BWD, WGSL_RMS_BWD_PAR, WGSL_ATTN_BWD_KV_DI_V4, WGSL_ATTN_BWD_KV_DI_V4_HP, WGSL_MLP_BWD,
+// B2-1：轉置佈局的非因果變體（同一替換做法）：分數、softmax、PV／dQ／dK／dV 的因果界全部拿掉。四路展開迴圈的尾端界改成 T−1。
+const NC_UNROLL = [['if (jj + 3u > i) { break; }', 'if (jj + 3u > u.T - 1u) { break; }'], ['if (jj > i) { break; }', 'if (jj > u.T - 1u) { break; }']];
+const WGSL_ATTN_FWD_KT_NC = noncausalWGSL(WGSL_ATTN_FWD_KT, [['j <= i;', 'j < u.T;'], ['if (j <= i) {', 'if (true) {']].concat(NC_UNROLL));
+const WGSL_ATTN_BWD_Q_VT_NC = noncausalWGSL(WGSL_ATTN_BWD_Q_VT, [['j <= i;', 'j < u.T;']].concat(NC_UNROLL));
+const WGSL_ATTN_BWD_KV_DI_NC = noncausalWGSL(WGSL_ATTN_BWD_KV_DI, [['if (i >= j) {', 'if (true) {']]);
+const WGSL_ATTN_BWD_KV_DI_V4_NC = noncausalWGSL(WGSL_ATTN_BWD_KV_DI_V4, [['if (i0 + 3u >= j) {', 'if (true) {'], ['if (i >= j) {', 'if (true) {']]);
+const WGSL_ATTN_FWD_KT_NC_HP = hpVariant(WGSL_ATTN_FWD_KT_NC);
+const WGSL_ATTN_BWD_Q_VT_NC_HP = hpVariant(WGSL_ATTN_BWD_Q_VT_NC);
+const WGSL_ATTN_BWD_KV_DI_V4_NC_HP = hpVariant(WGSL_ATTN_BWD_KV_DI_V4_NC);
+module.exports = { trainStepDevice, WGSL_ATTN_FWD_KT_NC, WGSL_ATTN_FWD_KT_NC_HP, WGSL_ATTN_BWD_Q_VT_NC, WGSL_ATTN_BWD_Q_VT_NC_HP, WGSL_ATTN_BWD_KV_DI_NC, WGSL_ATTN_BWD_KV_DI_V4_NC_HP, WGSL_CAST16, WGSL_ATTN_FWD, WGSL_ATTN_BWD_KV, WGSL_ATTN_BWD_Q, WGSL_ATTN_FWD_NC, WGSL_ATTN_BWD_KV_NC, WGSL_ATTN_BWD_Q_NC, WGSL_RMS_BWD, WGSL_RMS_BWD_PAR, WGSL_ATTN_BWD_KV_DI_V4, WGSL_ATTN_BWD_KV_DI_V4_HP, WGSL_MLP_BWD,
   WGSL_TRANSPOSE_TH, WGSL_ATTN_FWD_KT, WGSL_ATTN_BWD_Q_VT, WGSL_ATTN_BWD_KV_DI, WGSL_ATTN_FWD_KT_HP, WGSL_ATTN_BWD_Q_VT_HP, WGSL_ATTN_BWD_KV_DI_HP, hpVariant, attnFwdRef, attnBwdRef, rmsBwdRef, mlpBwdRef };
