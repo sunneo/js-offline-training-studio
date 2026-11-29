@@ -122,5 +122,30 @@ function backward(c) {
 // 路由表（逐 token 的選擇專家編號，供評量與對拍檢查）
 function routeOf(c) { const out = []; for (let t = 0; t < c.T; t++) out.push(Array.from(c.sel.slice(t * c.K, t * c.K + c.K))); return out; }
 
-return { forward, backward, routeOf, silu, siluD };
+// 只做路由（給裝置路徑用）：回傳 p（T×E）、sel（T×K）、Z（T）、g（T×E，只有選到的非零）、f（E，分派比例）、Pm（E）
+function route(x, Wr, T, D, E, K) {
+  const p = new Float64Array(T * E);
+  for (let t = 0; t < T; t++) {
+    const lg = new Float64Array(E);
+    for (let e = 0; e < E; e++) { let z = 0; for (let i = 0; i < D; i++) z += x[t * D + i] * Wr[i * E + e]; lg[e] = z; }
+    let mx = -Infinity; for (let e = 0; e < E; e++) if (lg[e] > mx) mx = lg[e];
+    let s = 0; for (let e = 0; e < E; e++) { lg[e] = Math.exp(lg[e] - mx); s += lg[e]; }
+    for (let e = 0; e < E; e++) p[t * E + e] = lg[e] / s;
+  }
+  const sel = new Int32Array(T * K), Z = new Float64Array(T), g = new Float64Array(T * E);
+  for (let t = 0; t < T; t++) {
+    const idx = []; for (let e = 0; e < E; e++) idx.push(e);
+    idx.sort((a, b) => (p[t * E + b] - p[t * E + a]) || (a - b));
+    for (let k = 0; k < K; k++) sel[t * K + k] = idx[k];
+    let z = 0; for (let k = 0; k < K; k++) z += p[t * E + idx[k]];
+    Z[t] = z;
+    for (let k = 0; k < K; k++) g[t * E + idx[k]] = p[t * E + idx[k]] / z;
+  }
+  const f = new Float64Array(E), Pm = new Float64Array(E);
+  for (let t = 0; t < T; t++) for (let k = 0; k < K; k++) f[sel[t * K + k]] += 1 / (T * K);
+  for (let t = 0; t < T; t++) for (let e = 0; e < E; e++) Pm[e] += p[t * E + e] / T;
+  return { p, sel, Z, g, f, Pm };
+}
+
+return { forward, backward, routeOf, route, silu, siluD };
 });
