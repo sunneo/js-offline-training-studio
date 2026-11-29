@@ -721,6 +721,7 @@
                         } catch (e) { return bad(400, String((e && e.message) || e)); }
                         const reset = () => { DF.records = []; DF.error = null; DF.samples = null; DF.trainImages = trainImages; DF.dataKind = dataKind; DF.textCond = textCond; DF.captions = captions; DF.promptCaptions = promptCaps; DF.cfg = spec.cfg; DF.P = null; DF.weights = null; DF.guidance = guidance; };
                         if (backend === 'cudaweb') {
+                            if (spec.cfg.cEvery) return bad(409, '每區塊加條件（cEvery）目前只在處理器端（cpu-py）實作，顯示卡端還沒有，請改用 cpu-py');
                             const G = h.llmFullGpu ? await h.llmFullGpu() : null;
                             if (!G || !G.device) return bad(409, 'cudaweb 不可用：' + ((G && G.reason) || '這個環境沒有 WebGPU 裝置（需要在渲染行程裡執行）'));
                             if (typeof G.extend !== 'function') return bad(409, 'cudaweb 擴散路由缺少 extend（渲染行程尚未提供 full_param_step_device 的 extend）');
@@ -730,7 +731,7 @@
                                 const optState = { m: {}, v: {} };
                                 for (let k = 0; k < spec.items.length; k++) {
                                     const it = spec.items[k], t0 = Date.now();
-                                    const r = await DDv.ditStepDevice({ nn: G.nn, device: G.device, cfg: spec.cfg, P: Pm, xt: it.xt, eps: it.eps, t: it.t, lr: spec.lr, extend: G.extend, tok: it.tok, opt: spec.opt, optState: optState, k: k + 1 });
+                                    const r = await DDv.ditStepDevice({ nn: G.nn, device: G.device, cfg: spec.cfg, P: Pm, xt: it.xt, eps: it.eps, t: it.t, lr: it.lr != null ? it.lr : spec.lr, extend: G.extend, tok: it.tok, opt: spec.opt, optState: optState, k: k + 1 });
                                     DF.records.push({ step: k + 1, loss: r.loss, ms: Date.now() - t0 });
                                 }
                                 // 訓練後權重取樣：DDIM 十步；有文字就對每個訓練描述各畫 sampleN 張（引導係數 guidance），沒有文字就畫 sampleN 張無條件的
