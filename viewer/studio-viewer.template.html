@@ -741,7 +741,8 @@ function guidedEntryPanel(){
     if(r.ok===false){msg.textContent=r.error||'開始失敗';return}
     msg.textContent='已開始（後端：'+r.backend+'；格式：'+p.format+'；步數 '+(parseInt(st.value,10)||p.train.steps)+'）'}});
   var status=h('button',{text:'看狀態',onclick:async function(){var s=await api('GET','/api/llmfull/status');
-    msg.textContent=s&&s.ok!==false?('狀態：'+(s.state||'未知')+'；已記錄 '+((s.records||[]).length)+' 步'+((s.records&&s.records.length)?('；最後一步損失 '+s.records[s.records.length-1].loss):'')):(s&&s.error||'讀取失敗')}});
+    /* 每一步都列出來（第幾步、損失），不只最後一步 */
+    msg.textContent=s&&s.ok!==false?('狀態：'+(s.state||'未知')+'；已記錄 '+((s.records||[]).length)+' 步'+((s.records&&s.records.length)?('；'+s.records.map(function(r){return '第 '+r.step+' 步損失 '+Number(r.loss).toFixed(4)}).join('，')):'')):(s&&s.error||'讀取失敗')}});
   box.appendChild(h('div',{'class':'row'},[h('span',{text:'入口'}),sel]));
   box.appendChild(objRow);
   box.appendChild(h('div',{'class':'row'},[h('span',{text:'名稱'}),nm,h('span',{text:' 步數'}),st]));
