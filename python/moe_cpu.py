@@ -28,6 +28,23 @@ def forward(cfg, x, Wr, Wg, Wu, Wd, C, alpha):
     return loss, aux
 
 
+def moe_mlp(x, Wr, Wg, Wu, Wd, E, K):
+    """LM 路由用的 MoE 區塊（與 forward 相同式子，不含損失）：x [T×D] → (y [T×D], aux 純量)。
+    Wr [D×E]、Wg/Wu [E×D×F]、Wd [E×F×D]。aux＝E·Σ_e f_e·Pm_e，f 不可微（分派比例）。"""
+    p = F.softmax(x @ Wr, dim=-1)
+    topi = p.topk(K, dim=-1).indices
+    mask = torch.zeros(x.shape[0], E, dtype=p.dtype).scatter_(1, topi, 1.0)
+    Z = (p * mask).sum(-1, keepdim=True)
+    g = p * mask / Z
+    y = torch.zeros_like(x)
+    for e in range(E):
+        h = F.silu(x @ Wg[e]) * (x @ Wu[e])
+        y = y + g[:, e:e + 1] * (h @ Wd[e])
+    f = (mask.sum(0) / (x.shape[0] * K)).detach()
+    aux = E * (f * p.mean(0)).sum()
+    return y, aux
+
+
 def run(job):
     cfg = job["cfg"]
     T, D, FH, E = cfg["T"], cfg["D"], cfg["F"], cfg["E"]

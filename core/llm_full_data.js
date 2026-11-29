@@ -117,9 +117,32 @@ function initTensorList(init) {
   const lst = []; const pushT = (n, a) => lst.push({ name: n, shape: [a.length], data: Float64Array.from(a) });
   const I = init || {};
   pushT('emb', I.emb || []); pushT('nf', I.nf || []);
-  (I.layers || []).forEach((Lw, l) => ['n1', 'n2', 'Wq', 'Wk', 'Wv', 'Wo', 'qn', 'kn', 'Wg', 'Wu', 'Wd'].forEach((k) => pushT('L' + l + '.' + k, Lw[k])));
+  (I.layers || []).forEach((Lw, l) => ['n1', 'n2', 'Wq', 'Wk', 'Wv', 'Wo', 'qn', 'kn', 'Wg', 'Wu', 'Wd'].concat(Lw.Wr ? ['Wr'] : []).forEach((k) => pushT('L' + l + '.' + k, Lw[k])));
   return lst;
 }
 
-return { makeInit, initTensorList, BOS, EOS, utf8Bytes, flattenRow, segmentsOf, rowsFromJsonl, makeJob, dataSha256, validateRows };
+// MoE 設定（B-A1）：專家數 E（2–8）、top-k（1–E）、aux 係數（≥0，有限）。不合法就拋錯（不猜）。
+function validateMoe(m) {
+  if (!m || typeof m !== 'object') throw new Error('llm_full：moe 設定必須是物件（experts、k、aux）');
+  const E = Number(m.experts), K = Number(m.k), alpha = m.aux == null ? 0.01 : Number(m.aux);
+  if (!Number.isInteger(E) || E < 2 || E > 8) throw new Error('llm_full：moe.experts 必須是 2 到 8 的整數（實際 ' + m.experts + '）');
+  if (!Number.isInteger(K) || K < 1 || K > E) throw new Error('llm_full：moe.k 必須是 1 到 experts 的整數（實際 ' + m.k + '）');
+  if (!Number.isFinite(alpha) || alpha < 0) throw new Error('llm_full：moe.aux 必須是 ≥ 0 的有限數（實際 ' + m.aux + '）');
+  return { E: E, K: K, alpha: alpha };
+}
+
+// MoE 初始權重（B-A1）：沿用 makeInit 的密集部分；每層的 MLP 換成路由與 3D 專家權重（Wr [D×E]、Wg／Wu [E×D×F]、Wd [E×F×D]，列優先）。
+// 亂數用另一個種子（seed+1000），正態 N(0, 0.02)，與 makeInit 同式。
+function makeMoeInit(cfg, seed, moe) {
+  const mo = validateMoe(moe);
+  const base = makeInit(cfg, seed);
+  const r = rngOf((seed == null ? 1 : seed) + 1000);
+  const gauss = () => { let u = 0; while (u === 0) u = r(); const v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+  const n = (k) => Array.from({ length: k }, () => 0.02 * gauss());
+  const D = cfg.d, Fd = cfg.F, E = mo.E;
+  base.layers = base.layers.map((L) => { const o = Object.assign({}, L); delete o.Wg; delete o.Wu; delete o.Wd; o.Wr = n(D * E); o.Wg = n(E * D * Fd); o.Wu = n(E * D * Fd); o.Wd = n(E * Fd * D); return o; });
+  return base;
+}
+
+return { makeInit, makeMoeInit, validateMoe, initTensorList, BOS, EOS, utf8Bytes, flattenRow, segmentsOf, rowsFromJsonl, makeJob, dataSha256, validateRows };
 });

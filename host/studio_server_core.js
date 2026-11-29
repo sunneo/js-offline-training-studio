@@ -636,6 +636,8 @@
                 // ---- llm_full（小型語言模型，全參數）：cudaweb（渲染行程、WebGPU）或 cpu-py（主行程跑 llm_full_cpu.py）。兩條共用同一份工作檔（初始權重、資料列、超參數）----
                 if (P.indexOf('/api/llmfull/') === 0) {
                     const LF = S.llmfull || (S.llmfull = { backend: null, name: null, state: 'idle', error: null, records: [], ckpt: null, checkpoint: null, jobId: null, run: null });
+                    // A1 能力查詢：引導入口的 MoE 標示依這裡的旗標（cpuPy＝cpu-py 路由已接；cudaweb＝cudaweb 的 MoE 裝置路徑已接，目前 false）
+                    if (method === 'GET' && P === '/api/llmfull/capabilities') return ok({ moe: { cpuPy: true, cudaweb: false } });
                     if (method === 'GET' && P === '/api/llmfull/status') {
                         if (LF.backend === 'cpu-py' && LF.jobId && LF.state === 'running') { const r = await callHost('studio_llmfull_status', { jobId: LF.jobId }, 20000); if (r.ok !== false) { LF.records = r.records || LF.records; LF.state = r.state || LF.state; LF.error = r.error || LF.error; LF.ckpt = r.ckpt || LF.ckpt; } }
                         return ok({ backend: LF.backend, name: LF.name, state: LF.state, error: LF.error, records: LF.records.slice(-500), ckpt: LF.ckpt, selection: LF.selection || null });
@@ -670,12 +672,21 @@
                             // P2：body.rows＝預訓練讀取器已打包好的窗口（長 T+1）；否則照舊從 trainText 打包
                             if (Array.isArray(body.rows)) data = { rows: LFD.validateRows(body.rows, job.cfg.T, job.cfg.V), skipped: 0, lines: body.rows.length };
                             else data = LFD.rowsFromJsonl(String(body.trainText || ''), job.cfg.T, job.cfg.V);
-                            init = LFD.makeInit(job.cfg, job.seed);
+                            // A1：MoE 路由（body.moe＝{experts, k, aux}）：路由與 3D 專家權重的初始化；沒有 moe → 密集路徑（不變）
+                            if (body.moe) { job.moe = LFD.validateMoe(body.moe); init = LFD.makeMoeInit(job.cfg, job.seed, body.moe); }
+                            else init = LFD.makeInit(job.cfg, job.seed);
                         } catch (e) { return bad(400, String((e && e.message) || e)); }
                         if (!Array.isArray(body.rows) && !String(body.trainText || '').trim()) return bad(400, '請提供訓練資料（每行一筆 messages 或 text 的 jsonl）');
                         if (!data.rows.length) return bad(400, '資料沒有可用的列（共 ' + data.lines + ' 行，略過 ' + data.skipped + ' 行）');
                         // B3：VLM 路由（資料行帶 "image" 種子）＝最小視覺編碼器＋LM 前置嵌入、合成影像；只走手動選的 cudaweb 或 cpu-py，不走協作與自動選擇。
                         // 沒有 image 的資料行走原本的密集路徑（不變）。
+                        // A1：MoE 只接 cpu-py（cudaweb 的 MoE 裝置路徑尚未接上整步，不假裝可用）；不與 VLM、協作、自動選擇同時用
+                        if (job.moe) {
+                            if (backend === 'cudaweb') return bad(409, 'cudaweb 尚未接上 MoE 路由（每層 MLP 換成 MoE 裝置路徑還沒完成）；請改選 cpu-py');
+                            if (backend === 'auto') return bad(409, 'MoE 路由請手動選 cpu-py（自動選擇不含 MoE）');
+                            if (coopReq) return bad(409, 'MoE 路由目前不接協作（只跑單一後端）');
+                            if (Array.isArray(data.images) && data.images.some((x) => x != null)) return bad(409, 'MoE 與 VLM 目前不能同時用');
+                        }
                         const visionOn = !Array.isArray(body.rows) && Array.isArray(data.images) && data.images.some((x) => x != null);
                         if (visionOn) {
                             if (backend === 'auto') return bad(409, 'VLM 路由請手動選 cudaweb 或 cpu-py（自動選擇不含 VLM）');
