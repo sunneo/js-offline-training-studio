@@ -9,7 +9,8 @@ const TREE = {
     { id: 'llm', label: 'LLM', children: [
       { id: 'llm.reason', label: '推理（思考加答案、GRPO、DPO）', status: 'available' },
       { id: 'llm.moe_tool', label: 'MoE 與 function call', status: 'available', format: 'toolcall',
-        note: 'function call 資料與評量已提供（core/toolcall_core.js）；MoE 層的純函式已對拍（core/moe_core.js），但 MoE 尚未接進訓練路由，這條路目前以密集模型做 function call 的 SFT。' },
+        moe: { experts: 2, k: 1, aux: 0.01 }, routeWired: false,
+        note: 'MoE 尚未接上訓練路由：單層 MoE 的 cpu-py 與 cudaweb 裝置路徑已對拍（python/moe_cpu.py、training/moe_layer_device.js）；function call 資料與評量已提供（core/toolcall_core.js）。目前這條路的訓練是密集模型的 SFT，不是 MoE。' },
     ] },
     { id: 'vlm', label: 'VLM（視覺語言模型）', status: 'missing',
       missing: '尚未提供：影像編碼器、投影層、影像詞元與文字的混合序列、對應的 cudaweb 運算（P6）。' },
@@ -56,6 +57,7 @@ function plan(leafId, opts) {
   return {
     ok: true, node: node,
     format: node.format || o.format, note: node.note || null, backend: o.backend, objectives: objectives,
+    moe: node.moe ? Object.assign({}, node.moe) : null, routeWired: node.routeWired === false ? false : (node.moe ? false : true),
     train: Object.assign({}, REASON_DEFAULTS.train, o.train || {}),
   };
 }

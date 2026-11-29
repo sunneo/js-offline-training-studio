@@ -41,7 +41,9 @@ check('plan(moe)：走通，格式為 toolcall，並標明 MoE 尚未接進訓�
   const p = G.plan('llm.moe_tool');
   assert.strictEqual(p.ok, true);
   assert.strictEqual(p.format, 'toolcall');
-  assert.ok(/密集/.test(p.note));
+  assert.deepStrictEqual(p.moe, { experts: 2, k: 1, aux: 0.01 });
+  assert.strictEqual(p.routeWired, false);
+  assert.ok(/尚未接上訓練路由/.test(p.note));
 });
 check('plan：不存在的節點、非葉節點都回錯誤（不猜）', () => {
   assert.strictEqual(G.plan('nope').ok, false);

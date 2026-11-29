@@ -738,7 +738,7 @@ function guidedEntryPanel(){
   }
   var chk=h('button',{text:'檢查這條路',onclick:function(){var p=G.plan(sel.value,{objectives:picked()});
     if(!p.ok){msg.textContent=p.missing||p.error||'不能走這條路';return}
-    msg.textContent='格式：'+p.format+'；後端：'+p.backend+'；目標：'+p.objectives.join('、')+'；步數 '+p.train.steps+'，lr '+p.train.lr+'，wd '+p.train.wd+'，clip '+p.train.clip+(p.note?'\n註：'+p.note:'')}});
+    msg.textContent='格式：'+p.format+'；後端：'+p.backend+'；目標：'+p.objectives.join('、')+'；步數 '+p.train.steps+'，lr '+p.train.lr+'，wd '+p.train.wd+'，clip '+p.train.clip+(p.moe?'\nMoE 設定：專家數 '+p.moe.experts+'、k '+p.moe.k+'、aux 係數 '+p.moe.aux+'（'+(p.routeWired?'已接上訓練路由':'尚未接上訓練路由')+'）':'')+(p.note?'\n註：'+p.note:'')}});
   var go=h('button',{'class':'pri',text:'開始訓練',onclick:async function(){
     var p=G.plan(sel.value,{objectives:picked()});
     if(!p.ok){msg.textContent=p.missing||p.error||'不能走這條路';return}
@@ -749,7 +749,7 @@ function guidedEntryPanel(){
     /* 引導入口預設後端 auto 尚未驗證完成，這裡先用 cudaweb（與全參數面板的預設相同） */
     var r=await api('POST','/api/llmfull/start',{name:nm.value.trim(),backend:'cudaweb',steps:parseInt(st.value,10)||p.train.steps,trainText:line,coop:{enabled:false,batch:4}});
     if(r.ok===false){msg.textContent=r.error||'開始失敗';return}
-    msg.textContent='已開始（後端：'+r.backend+'；格式：'+p.format+'；步數 '+(parseInt(st.value,10)||p.train.steps)+'）'}});
+    msg.textContent='已開始（後端：'+r.backend+'；格式：'+p.format+'；步數 '+(parseInt(st.value,10)||p.train.steps)+(p.routeWired===false?'；MoE 尚未接上訓練路由，這次是密集模型的 SFT，不是 MoE':'')+'）'}});
   var status=h('button',{text:'看狀態',onclick:async function(){var s=await api('GET','/api/llmfull/status');
     /* 每一步都列出來（第幾步、損失），不只最後一步 */
     msg.textContent=s&&s.ok!==false?('狀態：'+(s.state||'未知')+'；已記錄 '+((s.records||[]).length)+' 步'+((s.records&&s.records.length)?('；'+s.records.map(function(r){return '第 '+r.step+' 步損失 '+Number(r.loss).toFixed(4)}).join('，')):'')):(s&&s.error||'讀取失敗')}});
