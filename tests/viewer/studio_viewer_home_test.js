@@ -21,4 +21,5 @@ check('畫圖開始呼叫擴散開始與狀態路由，取樣圖與訓練圖用�
 check('畫圖資料：圖片資料夾用整個資料夾選取，圖縮成 8×8 彩色、最多 64 張，同名文字檔與 jsonl／csv 對照表給描述', /webkitdirectory/.test(T) && /out\.length<64/.test(T) && /parseCaptionTable/.test(T) && /pairCaptions/.test(T) && /\.txt/.test(T));
 check('畫圖畫面：訓練後有文字輸入框、引導係數滑桿、畫圖按鈕，呼叫取樣路由；沒文字會退回並說明', /id:'gdPrompt'/.test(T) && /id:'gdGuide'/.test(T) && /id:'gdDraw'/.test(T) && /\/api\/diffusion\/sample/.test(T) && /退回|不依文字/.test(T) && /id:'gdNoText'/.test(T));
 check('畫圖畫面不再有「還不能依文字畫」警語', !/還不能依文字畫/.test(T));
+check('畫圖「已開始」訊息用實際送出的步數（body.steps），不用方案計畫的步數', T.indexOf("'；步數 '+body.steps+'；圖 '")>=0 && T.indexOf("'；步數 '+p.draw.steps+'；圖 '")<0);
 console.log(ok + ' passed, ' + bad + ' failed'); process.exit(bad ? 1 : 0);

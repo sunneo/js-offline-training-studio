@@ -911,7 +911,7 @@ function guidedEntryPanel(){
       if(p.draw.textCond&&dd2.withText>0)body.texts=dd2.texts;
       var r=await api('POST','/api/diffusion/start',body);
       if(r.ok===false){msg.textContent=r.error||'開始失敗';startBtn.disabled=false;return}
-      msg.textContent='已開始（後端：'+r.backend+'；步數 '+p.draw.steps+'；圖 '+dd2.n+' 張；'+(r.textCond?'依文字訓練':'不依文字')+'）';S.run={last:null,wall:null};
+      msg.textContent='已開始（後端：'+r.backend+'；步數 '+body.steps+'；圖 '+dd2.n+' 張；'+(r.textCond?'依文字訓練':'不依文字')+'）';S.run={last:null,wall:null};
       for(;;){await new Promise(function(res){setTimeout(res,500)});if(tok!==S.pollTok)return;
         var s=await api('GET','/api/diffusion/status');S.run.last=s;var fin=s&&s.ok!==false&&s.state!=='running';if(fin)S.run.wall=Date.now()-t0;
         if(tok===S.pollTok&&stat.isConnected)show(s,fin?S.run.wall:null);
