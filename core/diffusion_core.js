@@ -1,0 +1,112 @@
+(function (root, factory) { if (typeof module === 'object' && module.exports) module.exports = factory(); else (root.FaDiffusionCore = factory()); })(typeof self !== 'undefined' ? self : this, function () {
+'use strict';
+// 擴散模型的純函式（P7 最薄版）：噪聲排程（線性與餘弦）、前向加噪 q_sample、以 epsilon 為預測目標的損失、
+// 由 epsilon 還原 x0、DDIM 確定性取樣一步（eta＝0）、正弦時間嵌入、合成灰階影像與 patch 切分、最小 DiT 的初始權重。
+// 預測目標選 epsilon（不用 v）：損失＝ mean((ε̂ − ε)²)。與 PyTorch 逐值對拍（tests/core/diffusion_core_test.js，由 python/diffusion_cpu.py 產生期望值）。
+// 誠實標示：影像是合成的灰階圖樣（由種子決定），不是真實照片；模型是最小 DiT，沒有卷積與上下採樣。
+
+// 線性排程（DDPM）：β_t 從 b0 線性到 b1，t＝0..T−1
+function betasLinear(T, b0, b1) {
+  const out = new Float64Array(T);
+  for (let t = 0; t < T; t++) out[t] = T === 1 ? b0 : b0 + (b1 - b0) * t / (T - 1);
+  return out;
+}
+// 餘弦排程（Nichol & Dhariwal）：ᾱ(t)＝cos²(((t/T)+s)/(1+s)·π/2)，β_t＝min(1 − ᾱ(t+1)/ᾱ(t), 0.999)
+function betasCosine(T, s) {
+  const S = s == null ? 0.008 : s;
+  const abar = (u) => { const c = Math.cos((u / T + S) / (1 + S) * Math.PI / 2); return c * c; };
+  const out = new Float64Array(T);
+  for (let t = 0; t < T; t++) out[t] = Math.min(1 - abar(t + 1) / abar(t), 0.999);
+  return out;
+}
+// ᾱ_t＝∏_{i≤t}(1 − β_i)
+function alphaBars(betas) {
+  const out = new Float64Array(betas.length); let p = 1;
+  for (let t = 0; t < betas.length; t++) { p *= (1 - betas[t]); out[t] = p; }
+  return out;
+}
+// 前向加噪（單一時間步）：x_t＝√ᾱ_t·x0 + √(1−ᾱ_t)·ε，逐元素
+function qSample(x0, eps, abT) {
+  const a = Math.sqrt(abT), b = Math.sqrt(1 - abT);
+  const out = new Float64Array(x0.length);
+  for (let i = 0; i < x0.length; i++) out[i] = a * x0[i] + b * eps[i];
+  return out;
+}
+// 由 ε̂ 還原 x0：x̂0＝(x_t − √(1−ᾱ_t)·ε̂)/√ᾱ_t
+function predX0(xt, epsHat, abT) {
+  const a = Math.sqrt(abT), b = Math.sqrt(1 - abT);
+  const out = new Float64Array(xt.length);
+  for (let i = 0; i < xt.length; i++) out[i] = (xt[i] - b * epsHat[i]) / a;
+  return out;
+}
+// ε 預測的損失：平均平方誤差（逐元素平均）
+function epsMse(epsHat, eps) {
+  let s = 0; for (let i = 0; i < eps.length; i++) { const d = epsHat[i] - eps[i]; s += d * d; }
+  return s / eps.length;
+}
+// DDIM 確定性一步（η＝0）：x_{t−1}＝√ᾱ_{t−1}·x̂0 + √(1−ᾱ_{t−1})·ε̂
+function ddimStep(xt, epsHat, abT, abPrev) {
+  const x0 = predX0(xt, epsHat, abT);
+  const a = Math.sqrt(abPrev), b = Math.sqrt(1 - abPrev);
+  const out = new Float64Array(xt.length);
+  for (let i = 0; i < xt.length; i++) out[i] = a * x0[i] + b * epsHat[i];
+  return out;
+}
+// 正弦時間嵌入（長度 d，前半 sin、後半 cos；頻率 10000^(−i/(d/2))）
+function sinusoidal(t, d) {
+  const half = d / 2, out = new Float64Array(d);
+  for (let i = 0; i < half; i++) {
+    const w = t * Math.pow(10000, -i / half);
+    out[i] = Math.sin(w); out[half + i] = Math.cos(w);
+  }
+  return out;
+}
+// 合成灰階影像（H×W，v(y,x)＝((7y + 13x + 31·seed) mod 255)/255 − 0.5），列優先
+function synthGray(seed, H, W) {
+  const out = new Float64Array(H * W);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) out[y * W + x] = ((7 * y + 13 * x + 31 * seed) % 255) / 255 - 0.5;
+  return out;
+}
+// patch 切分（灰階）：每個 patch p×p 攤平成 p·p 維，patch 列優先
+function patchifyGray(img, H, W, p) {
+  const gy = H / p, gx = W / p, pd = p * p;
+  const out = new Float64Array(gy * gx * pd); let k = 0;
+  for (let py = 0; py < gy; py++) for (let px = 0; px < gx; px++) for (let iy = 0; iy < p; iy++) for (let ix = 0; ix < p; ix++) {
+    out[k++] = img[(py * p + iy) * W + (px * p + ix)];
+  }
+  return out;
+}
+// 高斯亂數（確定性；mulberry32＋Box–Muller，與其他核心同式）
+function rngOf(seed) {
+  let a = seed >>> 0;
+  return function () { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+function gaussArr(seed, n, scale) {
+  const r = rngOf(seed); const out = new Float64Array(n);
+  for (let i = 0; i < n; i++) { let u = 0; while (u === 0) u = r(); const v = r(); out[i] = scale * Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); }
+  return out;
+}
+// 最小 DiT 的初始權重（列優先扁平陣列）。形狀見 cfg：pd＝p·p（灰階）、N＝(H/p)·(W/p)、d、F＝2d、2 個區塊、單一注意力頭（H＝heads）。
+function ditDims(cfg) {
+  const N = (cfg.H / cfg.patch) * (cfg.W / cfg.patch), pd = cfg.patch * cfg.patch;
+  return { N, pd, d: cfg.d, F: cfg.F, heads: cfg.heads, L: cfg.L };
+}
+function ditInit(cfg, seed) {
+  const D = ditDims(cfg), d = D.d, F = D.F;
+  const n = (k, s, sd) => Array.from(gaussArr(seed * 1000 + sd, k, s));
+  const ones = (k) => new Array(k).fill(1);
+  const blocks = [];
+  for (let l = 0; l < D.L; l++) {
+    const b = 100 * (l + 1);
+    blocks.push({ g1: ones(d), Wq: n(d * d, 0.1, b + 1), Wk: n(d * d, 0.1, b + 2), Wv: n(d * d, 0.1, b + 3), Wo: n(d * d, 0.1, b + 4), g2: ones(d), Wg: n(d * F, 0.1, b + 5), Wu: n(d * F, 0.1, b + 6), Wd: n(F * d, 0.1, b + 7) });
+  }
+  return { Wpe: n(D.pd * d, 0.2, 1), pos: n(D.N * d, 0.1, 2), Wt: n(d * d, 0.2, 3), blocks: blocks, gf: ones(d), Wout: n(d * D.pd, 0.2, 4) };
+}
+// 線性排程的 T 步（與 PyTorch 對拍用）與取樣時間表（DDIM 等距取 k 步，由 T−1 往下）
+function ddimSchedule(T, k) {
+  const ts = []; for (let i = 0; i < k; i++) ts.push(Math.round((T - 1) * (1 - i / k)));
+  return ts;
+}
+
+return { betasLinear, betasCosine, alphaBars, qSample, predX0, epsMse, ddimStep, sinusoidal, synthGray, patchifyGray, gaussArr, ditDims, ditInit, ddimSchedule };
+});

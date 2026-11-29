@@ -33,6 +33,8 @@
     const VCo = (typeof module === 'object' && module.exports) ? require('../core/vision_core.js') : root.FaVisionCore;
     const VRn = (typeof module === 'object' && module.exports) ? require('../core/vlm_run.js') : root.FaVlmRun;
     const VEd = (typeof module === 'object' && module.exports) ? require('../training/vision_encoder_device.js') : root.FaVisionEncoderDevice;
+    const DCo = (typeof module === 'object' && module.exports) ? require('../core/diffusion_core.js') : root.FaDiffusionCore;
+    const DDv = (typeof module === 'object' && module.exports) ? require('../training/dit_device.js') : root.FaDitDevice;
     const LFA = (typeof module === 'object' && module.exports) ? require('../core/llm_full_autoselect.js') : root.FaLlmFullAutoselect;
     const HCP = (typeof module === 'object' && module.exports) ? require('../core/hetero_coop_prefs.js') : root.FaHeteroCoopPrefs;
     const LFC = (typeof module === 'object' && module.exports) ? require('../core/llm_full_coop.js') : root.FaLlmFullCoop;
@@ -52,9 +54,9 @@
     const DEd = (typeof module === 'object' && module.exports) ? require('../core/dataset_edit_core.js') : root.FaStudioDatasetEdit;
     const MEv = (typeof module === 'object' && module.exports) ? require('../core/model_eval_core.js') : root.FaStudioModelEval;
     const EGr = (typeof module === 'object' && module.exports) ? require('../core/eval_groups_core.js') : root.FaStudioEvalGroups;
-    if (typeof module === 'object' && module.exports) module.exports = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, HCP, CKC, CovM, TypesM, LFC, HR, HCW, VCo, VRn, VEd);
-    else root.FaStudioServer = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, HCP, CKC, CovM, TypesM, LFC, HR, HCW, VCo, VRn, VEd);
-})(typeof self !== 'undefined' ? self : this, function (Asset, Fatrain, Trainer, Layout, Ingest, Clean, LoraReg, LoraBuiltin, LoraRoute, EvalCore, Sym, SymTrain, Teacher, SourceInput, PipeLib, PipeLive, PipeAdvice, PipeRoutes, PipeManage, LlmExp, DatasetEdit, ModelEval, EvalGroups, LFD, LFR, LFA, HCP, CKC, CovM, TypesM, LFC, HR, HCW, VCo, VRn, VEd) {
+    if (typeof module === 'object' && module.exports) module.exports = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, HCP, CKC, CovM, TypesM, LFC, HR, HCW, VCo, VRn, VEd, DCo, DDv);
+    else root.FaStudioServer = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, HCP, CKC, CovM, TypesM, LFC, HR, HCW, VCo, VRn, VEd, DCo, DDv);
+})(typeof self !== 'undefined' ? self : this, function (Asset, Fatrain, Trainer, Layout, Ingest, Clean, LoraReg, LoraBuiltin, LoraRoute, EvalCore, Sym, SymTrain, Teacher, SourceInput, PipeLib, PipeLive, PipeAdvice, PipeRoutes, PipeManage, LlmExp, DatasetEdit, ModelEval, EvalGroups, LFD, LFR, LFA, HCP, CKC, CovM, TypesM, LFC, HR, HCW, VCo, VRn, VEd, DCo, DDv) {
     'use strict';
     const KIND_LABEL = { colu: 'CoLU', blockly: '積木課程', matrix: '矩陣層', uml: 'UML 設計', trainer: '離線訓練器', lora: 'LoRA', llm: 'LLM 模型（匯出）' };
     const dec = (u) => new TextDecoder('utf-8').decode(u);
@@ -634,10 +636,67 @@
                 if (method === 'POST' && P === '/api/train/pause') { const r = await callHost('studio_train_pause', { jobId: body.jobId || S.lastTrain }, 180000); log('暫停訓練：' + (r.ok ? '已存檢查點 step=' + r.step : r.error || r.reason)); return r.ok === false && !r.checkpoint ? bad(409, r.error || r.reason || '暫停失敗', r) : ok(r); }
                 // ---- 外部訓練作業（作曲、語音辨識…；ext_job_core.js）：只有桌面版（主行程跑子行程）----
                 // ---- llm_full（小型語言模型，全參數）：cudaweb（渲染行程、WebGPU）或 cpu-py（主行程跑 llm_full_cpu.py）。兩條共用同一份工作檔（初始權重、資料列、超參數）----
+                // P7：擴散（最小 DiT）訓練路由：輸入＝合成影像種子（seeds）與步數（steps）；每步回 {step, loss}。
+                // cudaweb 在渲染行程跑（h.llmFullGpu 提供 nn、device、extend）；cpu-py 交給主行程的 llm_full_cpu.py（job.diffusion）。
+                if (P.indexOf('/api/diffusion/') === 0) {
+                    const DF = S.diffusion || (S.diffusion = { state: 'idle', backend: null, name: null, records: [], error: null, jobId: null, run: null });
+                    if (method === 'GET' && P === '/api/diffusion/status') {
+                        if (DF.backend === 'cpu-py' && DF.jobId && DF.state === 'running') { const r = await callHost('studio_llmfull_status', { jobId: DF.jobId }, 20000); if (r.ok !== false) { DF.records = r.records || DF.records; DF.state = r.state || DF.state; DF.error = r.error || DF.error; } }
+                        return ok({ backend: DF.backend, name: DF.name, state: DF.state, error: DF.error, records: DF.records.slice(-500) });
+                    }
+                    if (method === 'POST' && P === '/api/diffusion/start') {
+                        if (DF.state === 'running') return bad(409, '已有一個擴散訓練在跑，請等它結束');
+                        const name = String(body.name || ''); if (!name || !Asset.safeName(name)) return bad(400, '請先填一個合法的名稱（不可含斜線或 ..）');
+                        const backend = String(body.backend || 'cudaweb');
+                        if (backend !== 'cudaweb' && backend !== 'cpu-py') return bad(400, '未知的後端：' + backend + '（可選 cudaweb、cpu-py）');
+                        let spec;
+                        try {
+                            const steps = Math.max(1, Math.min(10, parseInt(body.steps, 10) || 2));
+                            const cfg = { H: 8, W: 8, patch: 2, d: 16, F: 32, heads: 2, L: 2, T: 100 };
+                            const betas = DCo.betasLinear(cfg.T, 1e-4, 0.02), abar = DCo.alphaBars(betas);
+                            const D = DCo.ditDims(cfg);
+                            const seeds = Array.isArray(body.seeds) && body.seeds.length ? body.seeds.map((x) => Number(x)) : Array.from({ length: steps }, (_, i) => i + 1);
+                            if (seeds.some((x) => !Number.isInteger(x) || x < 0)) throw new Error('seeds 必須是非負整數');
+                            const items = [];
+                            for (let k = 0; k < steps; k++) {
+                                const seed = seeds[k % seeds.length], t = (k * 37) % 99 + 1;
+                                const x0 = DCo.patchifyGray(DCo.synthGray(seed, cfg.H, cfg.W), cfg.H, cfg.W, cfg.patch);
+                                const eps = DCo.gaussArr(1000 * seed + k + 1, D.N * D.pd, 1);
+                                items.push({ t: t, xt: Array.from(DCo.qSample(x0, eps, abar[t])), eps: Array.from(eps) });
+                            }
+                            spec = { cfg: cfg, lr: 0.05, items: items, init: DCo.ditInit(cfg, 7), steps: steps };
+                        } catch (e) { return bad(400, String((e && e.message) || e)); }
+                        if (backend === 'cudaweb') {
+                            const G = h.llmFullGpu ? await h.llmFullGpu() : null;
+                            if (!G || !G.device) return bad(409, 'cudaweb 不可用：' + ((G && G.reason) || '這個環境沒有 WebGPU 裝置（需要在渲染行程裡執行）'));
+                            if (typeof G.extend !== 'function') return bad(409, 'cudaweb 擴散路由缺少 extend（渲染行程尚未提供 full_param_step_device 的 extend）');
+                            const Pm = DDv.hostParams(spec.init, spec.cfg);
+                            DF.state = 'running'; DF.backend = 'cudaweb'; DF.name = name; DF.records = []; DF.error = null; DF.jobId = null;
+                            DF.run = (async () => {
+                                for (let k = 0; k < spec.items.length; k++) {
+                                    const it = spec.items[k], t0 = Date.now();
+                                    const r = await DDv.ditStepDevice({ nn: G.nn, device: G.device, cfg: spec.cfg, P: Pm, xt: it.xt, eps: it.eps, t: it.t, lr: spec.lr, extend: G.extend });
+                                    DF.records.push({ step: k + 1, loss: r.loss, ms: Date.now() - t0 });
+                                }
+                                DF.state = 'done';
+                            })().catch((e) => { DF.state = 'error'; DF.error = String((e && e.message) || e); log('擴散（cudaweb）失敗：' + DF.error, { level: 'error' }); });
+                            log('擴散（cudaweb）開始：' + name + '，' + spec.steps + ' 步');
+                            return ok({ started: true, backend: 'cudaweb', steps: spec.steps });
+                        }
+                        // cpu-py：工作檔交給主行程（llm_full_cpu.py 的 diffusion 區塊）
+                        if (!h.desktop) return bad(400, NOT_DESKTOP);
+                        const r = await callHost('studio_llmfull_start', { name, job: { diffusion: { cfg: spec.cfg, lr: spec.lr, items: spec.items, init: spec.init, dtype: 'float32', sample: { k: 5, seed: 3 }, T: spec.cfg.T }, steps: spec.steps, cfg: spec.cfg, lr: spec.lr, wd: 0, clip: 1, seed: 7 }, rows: [], masks: null, initB64: null, resumeJobId: null }, 60000);
+                        if (r.ok === false) return bad(409, r.error);
+                        DF.state = 'running'; DF.backend = 'cpu-py'; DF.name = name; DF.records = []; DF.error = null; DF.jobId = r.jobId;
+                        log('擴散（cpu-py）開始：' + name + '，' + spec.steps + ' 步');
+                        return ok({ started: true, backend: 'cpu-py', jobId: r.jobId, steps: spec.steps });
+                    }
+                    return bad(404, '沒有這個擴散路由');
+                }
                 if (P.indexOf('/api/llmfull/') === 0) {
                     const LF = S.llmfull || (S.llmfull = { backend: null, name: null, state: 'idle', error: null, records: [], ckpt: null, checkpoint: null, jobId: null, run: null });
                     // A1 能力查詢：引導入口的 MoE 標示依這裡的旗標（cpuPy＝cpu-py 路由已接；cudaweb＝cudaweb 的 MoE 裝置路徑已接，目前 false）
-                    if (method === 'GET' && P === '/api/llmfull/capabilities') return ok({ moe: { cpuPy: true, cudaweb: false } });
+                    if (method === 'GET' && P === '/api/llmfull/capabilities') return ok({ moe: { cpuPy: true, cudaweb: false }, diffusion: { cpuPy: true, cudaweb: true, cudawebRoute: 'needs-extend-from-renderer' } });
                     if (method === 'GET' && P === '/api/llmfull/status') {
                         if (LF.backend === 'cpu-py' && LF.jobId && LF.state === 'running') { const r = await callHost('studio_llmfull_status', { jobId: LF.jobId }, 20000); if (r.ok !== false) { LF.records = r.records || LF.records; LF.state = r.state || LF.state; LF.error = r.error || LF.error; LF.ckpt = r.ckpt || LF.ckpt; } }
                         return ok({ backend: LF.backend, name: LF.name, state: LF.state, error: LF.error, records: LF.records.slice(-500), ckpt: LF.ckpt, selection: LF.selection || null });
