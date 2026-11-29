@@ -24,7 +24,7 @@ function listNodes(tree) {
   const out = [];
   (function walk(node, path) {
     const p = path.concat([node.id]);
-    out.push({ id: node.id, label: node.label, status: node.status || (node.children ? 'group' : 'missing'), missing: node.missing || null, format: node.format || null, note: node.note || null, path: p, leaf: !node.children });
+    out.push({ id: node.id, label: node.label, status: node.status || (node.children ? 'group' : 'missing'), missing: node.missing || null, format: node.format || null, note: node.note || null, moe: node.moe || null, routeWired: node.routeWired === undefined ? null : node.routeWired, path: p, leaf: !node.children });
     (node.children || []).forEach((c) => walk(c, p));
   })(tree, []);
   return out;
