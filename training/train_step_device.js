@@ -300,24 +300,24 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 
 // ---------- f64 參考（與 lora_ref_train.js 的 lossAndGrads 逐式相同） ----------
-function attnFwdRef(q, k, v, T, H, hd) {
+function attnFwdRef(q, k, v, T, H, hd, causal = true) {
   const d = H * hd, sc = 1 / Math.sqrt(hd), pm = new Float64Array(H * T * T), ao = new Float64Array(T * d);
-  for (let h = 0; h < H; h++) for (let i = 0; i < T; i++) {
+  for (let h = 0; h < H; h++) for (let i = 0; i < T; i++) { const jmax = causal ? i : T - 1;
     const pb = (h * T + i) * T; let mx = -Infinity;
-    for (let j = 0; j <= i; j++) { let z = 0; for (let t = 0; t < hd; t++) z += q[i * d + h * hd + t] * k[j * d + h * hd + t]; z *= sc; pm[pb + j] = z; if (z > mx) mx = z; }
-    let sum = 0; for (let j = 0; j <= i; j++) { pm[pb + j] = Math.exp(pm[pb + j] - mx); sum += pm[pb + j]; }
-    for (let j = 0; j <= i; j++) pm[pb + j] /= sum;
-    for (let t = 0; t < hd; t++) { let z = 0; for (let j = 0; j <= i; j++) z += pm[pb + j] * v[j * d + h * hd + t]; ao[i * d + h * hd + t] = z; }
+    for (let j = 0; j <= jmax; j++) { let z = 0; for (let t = 0; t < hd; t++) z += q[i * d + h * hd + t] * k[j * d + h * hd + t]; z *= sc; pm[pb + j] = z; if (z > mx) mx = z; }
+    let sum = 0; for (let j = 0; j <= jmax; j++) { pm[pb + j] = Math.exp(pm[pb + j] - mx); sum += pm[pb + j]; }
+    for (let j = 0; j <= jmax; j++) pm[pb + j] /= sum;
+    for (let t = 0; t < hd; t++) { let z = 0; for (let j = 0; j <= jmax; j++) z += pm[pb + j] * v[j * d + h * hd + t]; ao[i * d + h * hd + t] = z; }
   }
   return { ao, pm };
 }
-function attnBwdRef(dao, q, k, v, pm, T, H, hd) {
+function attnBwdRef(dao, q, k, v, pm, T, H, hd, causal = true) {
   const d = H * hd, sc = 1 / Math.sqrt(hd);
   const dq = new Float64Array(T * d), dk = new Float64Array(T * d), dv = new Float64Array(T * d);
-  for (let h = 0; h < H; h++) for (let i = 0; i < T; i++) {
-    const pb = (h * T + i) * T; const dP = new Float64Array(i + 1); let dot = 0;
-    for (let j = 0; j <= i; j++) { let z = 0; for (let t = 0; t < hd; t++) z += dao[i * d + h * hd + t] * v[j * d + h * hd + t]; dP[j] = z; dot += z * pm[pb + j]; }
-    for (let j = 0; j <= i; j++) {
+  for (let h = 0; h < H; h++) for (let i = 0; i < T; i++) { const jmax = causal ? i : T - 1;
+    const pb = (h * T + i) * T; const dP = new Float64Array(jmax + 1); let dot = 0;
+    for (let j = 0; j <= jmax; j++) { let z = 0; for (let t = 0; t < hd; t++) z += dao[i * d + h * hd + t] * v[j * d + h * hd + t]; dP[j] = z; dot += z * pm[pb + j]; }
+    for (let j = 0; j <= jmax; j++) {
       const p = pm[pb + j], ds = p * (dP[j] - dot) * sc;
       for (let t = 0; t < hd; t++) {
         dv[j * d + h * hd + t] += p * dao[i * d + h * hd + t];

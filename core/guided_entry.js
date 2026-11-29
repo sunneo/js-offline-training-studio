@@ -13,7 +13,7 @@ const TREE = {
         note: 'MoE 尚未接上訓練路由：單層 MoE 的 cpu-py 與 cudaweb 裝置路徑已對拍（python/moe_cpu.py、training/moe_layer_device.js）；function call 資料與評量已提供（core/toolcall_core.js）。目前這條路的訓練是密集模型的 SFT，不是 MoE。' },
     ] },
     { id: 'vlm', label: 'VLM（視覺語言模型）', status: 'missing',
-      missing: '尚未提供：影像編碼器、投影層、影像詞元與文字的混合序列、對應的 cudaweb 運算（P6）。' },
+      missing: '尚未提供（P6 進行中）：已有影像前處理（core/image_prep_core.js，對 PyTorch 逐值對拍）與非因果注意力的 CPU 參考（training/train_step_device.js 的 causal 旗標）；尚未有：裝置端非因果注意力（GPU 核心仍是因果）、最小視覺編碼器、投影到語言模型維度、影像詞元與文字的混合序列、cpu-py 與 cudaweb 的 VLM 訓練路由。' },
     { id: 'diffusion', label: 'Diffusion（擴散模型）', status: 'missing',
       missing: '尚未提供：UNet／DiT 運算（卷積、正規化、時間嵌入）、雜訊排程、取樣迴圈（P7）。' },
   ],
