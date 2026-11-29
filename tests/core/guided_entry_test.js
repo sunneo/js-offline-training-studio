@@ -11,10 +11,10 @@ check('樹：三個頂層分支（LLM、VLM、Diffusion），LLM 底下有推理
   const ids = G.listNodes(G.TREE).map((n) => n.id);
   ['llm', 'llm.reason', 'llm.moe_tool', 'vlm', 'diffusion'].forEach((x) => assert.ok(ids.indexOf(x) >= 0, '缺 ' + x));
 });
-check('只有 LLM → 推理是 available；其他葉節點都是 missing 且說明缺什麼', () => {
+check('LLM → 推理與 LLM → MoE 與 function call 是 available；其他葉節點都是 missing 且說明缺什麼', () => {
   const leaves = G.listNodes(G.TREE).filter((n) => n.leaf);
   const avail = leaves.filter((n) => n.status === 'available').map((n) => n.id);
-  assert.deepStrictEqual(avail, ['llm.reason']);
+  assert.deepStrictEqual(avail, ['llm.reason', 'llm.moe_tool']);
   leaves.filter((n) => n.status !== 'available').forEach((n) => assert.ok(n.missing && n.missing.indexOf('尚未提供') === 0, n.id + ' 沒有缺項說明'));
 });
 check('plan(llm.reason)：ok，預設格式 think_answer、後端 auto、目標 sft', () => {
@@ -37,10 +37,11 @@ check('plan(vlm)：不走通，回報缺項（誠實，不假裝）', () => {
   assert.strictEqual(p.ok, false);
   assert.ok(/尚未提供/.test(p.missing));
 });
-check('plan(moe)：不走通，回報缺項', () => {
+check('plan(moe)：走通，格式為 toolcall，並標明 MoE 尚未接進訓練路由', () => {
   const p = G.plan('llm.moe_tool');
-  assert.strictEqual(p.ok, false);
-  assert.ok(/MoE/.test(p.missing));
+  assert.strictEqual(p.ok, true);
+  assert.strictEqual(p.format, 'toolcall');
+  assert.ok(/密集/.test(p.note));
 });
 check('plan：不存在的節點、非葉節點都回錯誤（不猜）', () => {
   assert.strictEqual(G.plan('nope').ok, false);

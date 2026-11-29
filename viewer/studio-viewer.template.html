@@ -724,18 +724,28 @@ function guidedEntryPanel(){
   var q=h('textarea',{rows:'2',placeholder:'問題（使用者）',style:'width:100%'});
   var think=h('textarea',{rows:'2',placeholder:'思考過程（放進 <think>…</think>）',style:'width:100%'});
   var ans=h('input',{type:'text',placeholder:'答案（標籤之後）',style:'width:100%'});
+  /* function call 專用欄位（只在選 MoE 與 function call 時顯示）：呼叫 JSON 與工具結果；資料格式來自 core/toolcall_core.js（FaToolcall） */
+  var tc=h('textarea',{rows:'2',placeholder:'工具呼叫 JSON，例如 {"name":"get_weather","arguments":{"city":"台北"}}',style:'width:100%'});
+  var res=h('input',{type:'text',placeholder:'工具結果（字串）',style:'width:100%'});
   var msg=h('div',{style:'font-size:12px;margin-top:4px;white-space:pre-wrap'});
   function picked(){return Object.keys(objs).filter(function(k){return objs[k].checked})}
+  function syncForm(){var mo=sel.value==='llm.moe_tool';tc.style.display=mo?'':'none';res.style.display=mo?'':'none';think.style.display=mo?'none':''}
+  sel.addEventListener('change',syncForm);syncForm();
+  /* 依格式組一筆訓練資料：think_answer（推理）或 toolcall（function call，遮罩沿用 SFT：只計助理的呼叫與回答） */
+  function recordLine(p){
+    if(p.format==='toolcall'){var call=JSON.parse(tc.value);return JSON.stringify(window.FaToolcall.makeRecord({tools:window.FaToolcall.TOOLS,question:q.value.trim(),call:call,result:res.value.trim(),answer:ans.value.trim()}))}
+    return JSON.stringify({messages:[{role:'user',content:q.value.trim()},{role:'assistant',content:G.formatThinkAnswer(think.value.trim(),ans.value.trim())}]});
+  }
   var chk=h('button',{text:'檢查這條路',onclick:function(){var p=G.plan(sel.value,{objectives:picked()});
     if(!p.ok){msg.textContent=p.missing||p.error||'不能走這條路';return}
-    msg.textContent='格式：'+p.format+'；後端：'+p.backend+'；目標：'+p.objectives.join('、')+'；步數 '+p.train.steps+'，lr '+p.train.lr+'，wd '+p.train.wd+'，clip '+p.train.clip}});
+    msg.textContent='格式：'+p.format+'；後端：'+p.backend+'；目標：'+p.objectives.join('、')+'；步數 '+p.train.steps+'，lr '+p.train.lr+'，wd '+p.train.wd+'，clip '+p.train.clip+(p.note?'\n註：'+p.note:'')}});
   var go=h('button',{'class':'pri',text:'開始訓練',onclick:async function(){
     var p=G.plan(sel.value,{objectives:picked()});
     if(!p.ok){msg.textContent=p.missing||p.error||'不能走這條路';return}
     var unsupported=p.objectives.filter(function(k){return k!=='sft'});
     if(unsupported.length){msg.textContent='「'+unsupported.join('、')+'」的訓練路由尚未接上主行程（後端驅動已有：python/llm_post_cpu.py，cudaweb 步已對拍）。目前只能開始「基礎（SFT）」，請取消勾選後再開始。';return}
     if(!q.value.trim()||!ans.value.trim()){msg.textContent='請填問題與答案';return}
-    var line=JSON.stringify({messages:[{role:'user',content:q.value.trim()},{role:'assistant',content:G.formatThinkAnswer(think.value.trim(),ans.value.trim())}]});
+    var line;try{line=recordLine(p)}catch(e){msg.textContent='資料格式錯誤：'+(e&&e.message||e);return}
     /* 引導入口預設後端 auto 尚未驗證完成，這裡先用 cudaweb（與全參數面板的預設相同） */
     var r=await api('POST','/api/llmfull/start',{name:nm.value.trim(),backend:'cudaweb',steps:parseInt(st.value,10)||p.train.steps,trainText:line,coop:{enabled:false,batch:4}});
     if(r.ok===false){msg.textContent=r.error||'開始失敗';return}
@@ -746,7 +756,7 @@ function guidedEntryPanel(){
   box.appendChild(h('div',{'class':'row'},[h('span',{text:'入口'}),sel]));
   box.appendChild(objRow);
   box.appendChild(h('div',{'class':'row'},[h('span',{text:'名稱'}),nm,h('span',{text:' 步數'}),st]));
-  box.appendChild(q);box.appendChild(think);box.appendChild(ans);
+  box.appendChild(q);box.appendChild(think);box.appendChild(tc);box.appendChild(res);box.appendChild(ans);
   box.appendChild(h('div',{'class':'row'},[chk,go,status]));box.appendChild(msg);
   return box;
 }

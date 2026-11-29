@@ -8,8 +8,8 @@ const TREE = {
   id: 'root', label: '引導入口', children: [
     { id: 'llm', label: 'LLM', children: [
       { id: 'llm.reason', label: '推理（思考加答案、GRPO、DPO）', status: 'available' },
-      { id: 'llm.moe_tool', label: 'MoE 與 function call', status: 'missing',
-        missing: '尚未提供：MoE 路由與稀疏分派、負載平衡損失 aux（對拍 PyTorch）、三維專家參數、toolcall 資料格式與評量（P4）。' },
+      { id: 'llm.moe_tool', label: 'MoE 與 function call', status: 'available', format: 'toolcall',
+        note: 'function call 資料與評量已提供（core/toolcall_core.js）；MoE 層的純函式已對拍（core/moe_core.js），但 MoE 尚未接進訓練路由，這條路目前以密集模型做 function call 的 SFT。' },
     ] },
     { id: 'vlm', label: 'VLM（視覺語言模型）', status: 'missing',
       missing: '尚未提供：影像編碼器、投影層、影像詞元與文字的混合序列、對應的 cudaweb 運算（P6）。' },
@@ -23,7 +23,7 @@ function listNodes(tree) {
   const out = [];
   (function walk(node, path) {
     const p = path.concat([node.id]);
-    out.push({ id: node.id, label: node.label, status: node.status || (node.children ? 'group' : 'missing'), missing: node.missing || null, path: p, leaf: !node.children });
+    out.push({ id: node.id, label: node.label, status: node.status || (node.children ? 'group' : 'missing'), missing: node.missing || null, format: node.format || null, note: node.note || null, path: p, leaf: !node.children });
     (node.children || []).forEach((c) => walk(c, p));
   })(tree, []);
   return out;
@@ -55,7 +55,7 @@ function plan(leafId, opts) {
   if (!objectives.length) return { ok: false, node: node, error: '至少選一個目標（sft、grpo、dpo）' };
   return {
     ok: true, node: node,
-    format: o.format, backend: o.backend, objectives: objectives,
+    format: node.format || o.format, note: node.note || null, backend: o.backend, objectives: objectives,
     train: Object.assign({}, REASON_DEFAULTS.train, o.train || {}),
   };
 }
