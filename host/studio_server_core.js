@@ -30,6 +30,9 @@
     const ST = (typeof module === 'object' && module.exports) ? require('../core/sym_train_core.js') : root.FaStudioSymTrain;
     const LFD = (typeof module === 'object' && module.exports) ? require('../core/llm_full_data.js') : root.FaLlmFullData;
     const LFR = (typeof module === 'object' && module.exports) ? require('../core/llm_full_run.js') : root.FaLlmFullRun;
+    const VCo = (typeof module === 'object' && module.exports) ? require('../core/vision_core.js') : root.FaVisionCore;
+    const VRn = (typeof module === 'object' && module.exports) ? require('../core/vlm_run.js') : root.FaVlmRun;
+    const VEd = (typeof module === 'object' && module.exports) ? require('../training/vision_encoder_device.js') : root.FaVisionEncoderDevice;
     const LFA = (typeof module === 'object' && module.exports) ? require('../core/llm_full_autoselect.js') : root.FaLlmFullAutoselect;
     const HCP = (typeof module === 'object' && module.exports) ? require('../core/hetero_coop_prefs.js') : root.FaHeteroCoopPrefs;
     const LFC = (typeof module === 'object' && module.exports) ? require('../core/llm_full_coop.js') : root.FaLlmFullCoop;
@@ -671,6 +674,15 @@
                         } catch (e) { return bad(400, String((e && e.message) || e)); }
                         if (!Array.isArray(body.rows) && !String(body.trainText || '').trim()) return bad(400, '請提供訓練資料（每行一筆 messages 或 text 的 jsonl）');
                         if (!data.rows.length) return bad(400, '資料沒有可用的列（共 ' + data.lines + ' 行，略過 ' + data.skipped + ' 行）');
+                        // B3：VLM 路由（資料行帶 "image" 種子）＝最小視覺編碼器＋LM 前置嵌入、合成影像；只走手動選的 cudaweb 或 cpu-py，不走協作與自動選擇。
+                        // 沒有 image 的資料行走原本的密集路徑（不變）。
+                        const visionOn = !Array.isArray(body.rows) && Array.isArray(data.images) && data.images.some((x) => x != null);
+                        if (visionOn) {
+                            if (backend === 'auto') return bad(409, 'VLM 路由請手動選 cudaweb 或 cpu-py（自動選擇不含 VLM）');
+                            if (coopReq) return bad(409, 'VLM 路由目前不接協作（只跑單一後端）');
+                            const vis = VCo.visionCfg({ de: 12, d: job.cfg.d });
+                            job.vision = { H: vis.H, W: vis.W, C: vis.C, patch: vis.patch, P: vis.P, pd: vis.pd, de: vis.de, d: job.cfg.d, enc: VCo.encInit(77, vis), images: data.images.map((x) => (x == null ? 0 : x)) };
+                        }
                         if (body.resume && backend !== 'cpu-py' && !LF.checkpoint) return bad(409, '沒有可續訓的檢查點（先跑完一次訓練）');
                         // P2：續訓時，讀取器的起點窗口數必須等於檢查點的 next_batch（兩邊位置一致才接得上）
                         if (body.resume && body.dataStart && LF.checkpoint && Number(body.dataStart.windows) !== Number(LF.checkpoint.ckpt.next_batch)) return bad(409, '讀取位置與檢查點不一致：讀取器窗口 ' + body.dataStart.windows + '，檢查點 next_batch ' + LF.checkpoint.ckpt.next_batch);
@@ -793,6 +805,16 @@
                             const G = h.llmFullGpu ? await h.llmFullGpu() : null;
                             if (!G || !G.device) return bad(409, 'cudaweb 不可用：' + ((G && G.reason) || '這個環境沒有 WebGPU 裝置（需要在渲染行程裡執行）'));
                             if (coopReq) return startCoop(G);
+                            if (visionOn) {
+                                LF.state = 'running'; LF.error = null;
+                                LF.run = VRn.runVlm({ job, rows: data.rows, masks: data.masks, images: job.vision.images, vis: job.vision, VC: VCo,
+                                    nn: G.nn, device: G.device, cfg: job.cfg, init, fullParamStep: G.fullParamStep, makeResidentState: G.makeResidentState,
+                                    encForward: VEd.encForward, encBackward: VEd.encBackward, onStep: (rec) => { LF.records.push(rec); } }).then(() => {
+                                    LF.state = 'done'; log('llm_full（VLM·cudaweb）完成：' + name + '，' + job.steps + ' 步');
+                                }).catch((e) => { LF.state = 'error'; LF.error = String((e && e.message) || e); log('llm_full（VLM·cudaweb）失敗：' + LF.error, { level: 'error' }); });
+                                log('llm_full（VLM·cudaweb）開始：' + name + '，' + job.steps + ' 步');
+                                return ok(Object.assign({ started: true, backend: 'cudaweb', vlm: true, resumed: false }, note));
+                            }
                             LF.state = 'running'; LF.checkpoint = LF.checkpoint || null;
                             LF.run = LFR.runCudaweb({ masks: hasMask ? data.masks : null,
                                 job, rows: data.rows, nn: G.nn, device: G.device, cfg: job.cfg, init,
@@ -811,7 +833,7 @@
                         }
                         // cpu-py：工作檔（初始權重、資料列、超參數）交給主行程，由 llm_full_cpu.py 跑
                         if (!h.desktop) return bad(400, NOT_DESKTOP);
-                        const r = await callHost('studio_llmfull_start', { name, job, rows: data.rows, masks: hasMask ? data.masks : null, initB64: initB64Of(init), resumeJobId: body.resume ? prevCpuJobId : null }, 60000);
+                        const r = await callHost('studio_llmfull_start', { name, job, rows: data.rows, masks: (visionOn || hasMask) ? data.masks : null, initB64: initB64Of(init), resumeJobId: body.resume ? prevCpuJobId : null }, 60000);
                         if (r.ok === false) return bad(409, r.error);
                         LF.jobId = r.jobId; LF.state = 'running'; log('llm_full（cpu-py）開始：' + name + '，' + job.steps + ' 步');
                         return ok(Object.assign({ started: true, backend: 'cpu-py', jobId: r.jobId }, note));

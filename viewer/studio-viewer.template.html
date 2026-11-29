@@ -724,16 +724,20 @@ function guidedEntryPanel(){
   var q=h('textarea',{rows:'2',placeholder:'問題（使用者）',style:'width:100%'});
   var think=h('textarea',{rows:'2',placeholder:'思考過程（放進 <think>…</think>）',style:'width:100%'});
   var ans=h('input',{type:'text',placeholder:'答案（標籤之後）',style:'width:100%'});
+  /* VLM 專用欄位（只在選 VLM 時顯示）：合成影像的種子（整數）；同一筆資料的影像位置不計損失，只計助理回覆 */
+  var img=h('input',{type:'number',min:'0',value:'1',placeholder:'影像種子（合成影像）',style:'width:160px'});
   /* function call 專用欄位（只在選 MoE 與 function call 時顯示）：呼叫 JSON 與工具結果；資料格式來自 core/toolcall_core.js（FaToolcall） */
   var tc=h('textarea',{rows:'2',placeholder:'工具呼叫 JSON，例如 {"name":"get_weather","arguments":{"city":"台北"}}',style:'width:100%'});
   var res=h('input',{type:'text',placeholder:'工具結果（字串）',style:'width:100%'});
   var msg=h('div',{style:'font-size:12px;margin-top:4px;white-space:pre-wrap'});
   function picked(){return Object.keys(objs).filter(function(k){return objs[k].checked})}
-  function syncForm(){var mo=sel.value==='llm.moe_tool';tc.style.display=mo?'':'none';res.style.display=mo?'':'none';think.style.display=mo?'none':''}
+  function syncForm(){var mo=sel.value==='llm.moe_tool';var vl=sel.value==='vlm';tc.style.display=mo?'':'none';res.style.display=mo?'':'none';think.style.display=(mo||vl)?'none':'';img.style.display=vl?'':'none'}
   sel.addEventListener('change',syncForm);syncForm();
   /* 依格式組一筆訓練資料：think_answer（推理）或 toolcall（function call，遮罩沿用 SFT：只計助理的呼叫與回答） */
   function recordLine(p){
     if(p.format==='toolcall'){var call=JSON.parse(tc.value);return JSON.stringify(window.FaToolcall.makeRecord({tools:window.FaToolcall.TOOLS,question:q.value.trim(),call:call,result:res.value.trim(),answer:ans.value.trim()}))}
+    /* VLM：只有助理回覆計損失（沒有思考標籤）；image 欄位＝合成影像種子，伺服器據此走 VLM 路由 */
+    if(p.node&&p.node.id==='vlm'){var vo={messages:[{role:'user',content:q.value.trim()},{role:'assistant',content:ans.value.trim()}]};vo.image=parseInt(img.value,10)||0;return JSON.stringify(vo)}
     return JSON.stringify({messages:[{role:'user',content:q.value.trim()},{role:'assistant',content:G.formatThinkAnswer(think.value.trim(),ans.value.trim())}]});
   }
   var chk=h('button',{text:'檢查這條路',onclick:function(){var p=G.plan(sel.value,{objectives:picked()});
@@ -756,7 +760,7 @@ function guidedEntryPanel(){
   box.appendChild(h('div',{'class':'row'},[h('span',{text:'入口'}),sel]));
   box.appendChild(objRow);
   box.appendChild(h('div',{'class':'row'},[h('span',{text:'名稱'}),nm,h('span',{text:' 步數'}),st]));
-  box.appendChild(q);box.appendChild(think);box.appendChild(tc);box.appendChild(res);box.appendChild(ans);
+  box.appendChild(q);box.appendChild(think);box.appendChild(tc);box.appendChild(res);box.appendChild(ans);box.appendChild(img);
   box.appendChild(h('div',{'class':'row'},[chk,go,status]));box.appendChild(msg);
   return box;
 }

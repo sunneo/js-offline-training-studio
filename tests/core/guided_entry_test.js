@@ -11,10 +11,10 @@ check('樹：三個頂層分支（LLM、VLM、Diffusion），LLM 底下有推理
   const ids = G.listNodes(G.TREE).map((n) => n.id);
   ['llm', 'llm.reason', 'llm.moe_tool', 'vlm', 'diffusion'].forEach((x) => assert.ok(ids.indexOf(x) >= 0, '缺 ' + x));
 });
-check('LLM → 推理與 LLM → MoE 與 function call 是 available；其他葉節點都是 missing 且說明缺什麼', () => {
+check('LLM → 推理、LLM → MoE 與 function call、VLM 是 available；其他葉節點都是 missing 且說明缺什麼', () => {
   const leaves = G.listNodes(G.TREE).filter((n) => n.leaf);
   const avail = leaves.filter((n) => n.status === 'available').map((n) => n.id);
-  assert.deepStrictEqual(avail, ['llm.reason', 'llm.moe_tool']);
+  assert.deepStrictEqual(avail, ['llm.reason', 'llm.moe_tool', 'vlm']);
   leaves.filter((n) => n.status !== 'available').forEach((n) => assert.ok(n.missing && n.missing.indexOf('尚未提供') === 0, n.id + ' 沒有缺項說明'));
 });
 check('plan(llm.reason)：ok，預設格式 think_answer、後端 auto、目標 sft', () => {
@@ -32,10 +32,11 @@ check('plan 可指定目標（grpo、dpo）與後端；未知目標被濾掉；�
   const bad = G.plan('llm.reason', { objectives: ['bogus'] });
   assert.strictEqual(bad.ok, false);
 });
-check('plan(vlm)：不走通，回報缺項（誠實，不假裝）', () => {
+check('plan(vlm)：走通，標明最小視覺編碼器與合成影像（誠實）', () => {
   const p = G.plan('vlm');
-  assert.strictEqual(p.ok, false);
-  assert.ok(/尚未提供/.test(p.missing));
+  assert.strictEqual(p.ok, true);
+  assert.ok(/最小視覺編碼器/.test(p.note));
+  assert.ok(/合成/.test(p.note));
 });
 check('plan(moe)：走通，格式為 toolcall，並標明 MoE 尚未接進訓練路由', () => {
   const p = G.plan('llm.moe_tool');

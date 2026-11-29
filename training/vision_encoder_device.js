@@ -1,3 +1,4 @@
+(function (root, factory) { if (typeof module === 'object' && module.exports) module.exports = factory(); else (root.FaVisionEncoderDevice = factory()); })(typeof self !== 'undefined' ? self : this, function () {
 'use strict';
 // B2-3：最小視覺編碼器（裝置端，批次 API）。結構與 python/vision_prefix_cpu.py 相同：
 //   pe   = patches·Wp + pos        （P×de，線性 patch 嵌入＋位置，無注意力）
@@ -25,4 +26,5 @@ function encBackward(B, o) {
   return { dWproj: dWproj, dWp: dWp, dpos: dpe };
 }
 
-module.exports = { encForward, encBackward };
+return { encForward, encBackward };
+});
