@@ -676,12 +676,10 @@
                         if (body.resume && body.dataStart && LF.checkpoint && Number(body.dataStart.windows) !== Number(LF.checkpoint.ckpt.next_batch)) return bad(409, '讀取位置與檢查點不一致：讀取器窗口 ' + body.dataStart.windows + '，檢查點 next_batch ' + LF.checkpoint.ckpt.next_batch);
                         const note = { rows: data.rows.length, skipped: data.skipped, lines: data.lines, steps: job.steps, seed: job.seed, rowsWindow: job.cfg.T + 1 };
                         // 損失遮罩（messages 資料只計助理回覆）：cudaweb 的 GPU 步還沒有忽略標籤（需 js-gpgpu 上游），不能靜默忽略遮罩。
-                        // 有遮罩時：自動模式改走 cpu-py；手動指定 cudaweb 直接拒絕並說明原因。
                         // 只有真的有被遮的位置（至少一個 0）才算有遮罩；全 1 等同沒有遮罩（text 資料就是全 1）
+                        // 遮罩在 cudaweb 的 GPU 整步內以「逐列乘 0／1」實作（full_param_step_device.js）。協作路徑尚未接遮罩，有遮罩時明確擋下。
                         const hasMask = Array.isArray(data.masks) && !Array.isArray(body.rows) && data.masks.some((mk) => mk.some((x) => x === 0));
-                        let maskRouted = false;
-                        if (hasMask && backend === 'cudaweb') return bad(409, 'cudaweb 尚不支援損失遮罩（只計助理回覆）：GPU 的交叉熵核心沒有忽略標籤，需要 js-gpgpu 上游改動；請改用 cpu-py');
-                        if (hasMask && backend === 'auto' && !body.resume) { backend = 'cpu-py'; maskRouted = true; }
+                        if (hasMask && coopReq) return bad(409, '協作路徑尚未接上損失遮罩（協作的分派還沒帶遮罩）；請關閉協作，或改用不含遮罩的資料');
                         // 自動模式：新訓練才做短暫試跑（各後端 LFA.TRIAL 步、去冷啟動取中位數），結果依（規模、GPU、版本）快取；手動指定的後端不經這裡
                         let selection = null;
                         if (backend === 'auto') {
@@ -752,7 +750,7 @@
                             finally { LF.state = 'idle'; }
                             backend = selection.backend;
                             log('llm_full 自動選後端：' + backend + '（' + selection.reason + '）');
-                        } else if (!body.resume) selection = maskRouted ? { mode: 'auto', backend: 'cpu-py', reason: '損失遮罩（只計助理回覆）：cudaweb 尚不支援，自動改用 cpu-py' } : { mode: 'manual', backend: backend, reason: '使用者手動指定' };
+                        } else if (!body.resume) selection = { mode: 'manual', backend: backend, reason: '使用者手動指定' };
                         LF.selection = selection;
                         const prevCpuJobId = LF.jobId;   // cpu-py 續訓要用的上一個作業（下面會清空 LF.jobId）
                         LF.name = name; LF.backend = backend; LF.records = []; LF.error = null; LF.ckpt = null; LF.jobId = null;
@@ -796,7 +794,7 @@
                             if (!G || !G.device) return bad(409, 'cudaweb 不可用：' + ((G && G.reason) || '這個環境沒有 WebGPU 裝置（需要在渲染行程裡執行）'));
                             if (coopReq) return startCoop(G);
                             LF.state = 'running'; LF.checkpoint = LF.checkpoint || null;
-                            LF.run = LFR.runCudaweb({
+                            LF.run = LFR.runCudaweb({ masks: hasMask ? data.masks : null,
                                 job, rows: data.rows, nn: G.nn, device: G.device, cfg: job.cfg, init,
                                 fullParamStep: G.fullParamStep, makeResidentState: G.makeResidentState, readResident: G.readResident, loadResident: G.loadResident,
                                 onStep: (rec) => { LF.records.push(rec); }, saveCheckpoint: true,

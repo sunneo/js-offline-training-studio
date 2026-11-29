@@ -369,8 +369,33 @@ async function prewarmHeadGroups(nn, device) {
   HG_PREWARMED.add(device);
 }
 
+// 損失遮罩（與 full_param_train.js 的約定相同）：lossMasks[k] 長 T，1＝計入、0＝忽略。沒有遮罩＝null。
+function lossMaskFor(lossMasks, k, T) {
+  if (!lossMasks || lossMasks[k] == null) return null;
+  const m = lossMasks[k];
+  if (m.length !== T) throw new Error('lossMasks[' + k + '] 長度 ' + m.length + ' 與目標位置數 ' + T + ' 不符');
+  const w = new Float32Array(T); let cnt = 0;
+  for (let t = 0; t < T; t++) {
+    if (m[t] !== 0 && m[t] !== 1) throw new Error('lossMasks[' + k + '][' + t + '] 只能是 0 或 1（實際 ' + m[t] + '）');
+    w[t] = m[t]; cnt += m[t];
+  }
+  return { w, cnt };
+}
+// 每列權重展開成 T×V（與 dlogits 逐元素相乘：被遮的列整列變 0）
+function maskRowsF32(w, V) {
+  const out = new Float32Array(w.length * V);
+  for (let t = 0; t < w.length; t++) for (let j = 0; j < V; j++) out[t * V + j] = w[t];
+  return out;
+}
+// 一個序列的損失：逐位置損失（rows）只加計入的位置，除以計入數 cnt；沒有遮罩時 cnt＝T，與舊行為相同。cnt＝0 → 0。
+function seqLossOf(r, rows) {
+  let sr = 0;
+  for (let i = 0; i < r.T; i++) sr += (r.w ? r.w[i] : 1) * rows[i];
+  return r.cnt > 0 ? sr / r.cnt : 0;
+}
+
 async function fullParamStepDevice(o) {
-  const { nn, device, state: S, seqs, lr, wd = 0, clip = 1.0 } = o;
+  const { nn, device, state: S, seqs, lr, wd = 0, clip = 1.0, lossMasks = null } = o;
   const D = S.D; const { V, d, L, H, F, hd, KVH, kd, gqa, qkn } = D; const K = seqs.length;
   const HG = attnHeadGroupSpec(o);
   if (HG !== 1) { await prewarmHeadGroups(nn, device); await warmSmallStep(nn, device); }
@@ -386,7 +411,7 @@ async function fullParamStepDevice(o) {
   // RoPE：核心本身就是 rotate-half（nn_ops.ROPE_CONVENTION），不再需要排列矩陣包裝（省下每層每步 4 次矩陣乘）
   const rp = (x, dir, T, Hn, width) => B.rope(x, T, Hn, width / Hn, dir);
   const lossRows = [];
-  for (const tokens of seqs) {
+  for (const [k, tokens] of seqs.entries()) {
     const T = tokens.length - 1, inp = tokens.slice(0, T), tgt = tokens.slice(1);
     // 嵌入查表：h[t] = emb[inp[t]]（gather）；反向用同一份 CSR 做 scatter-add
     const idsH = B.uploadU32(Uint32Array.from(inp));
@@ -427,11 +452,14 @@ async function fullParamStepDevice(o) {
     const nfH = S.P['nf'], embH = S.P['emb'];
     const nf = B.rmsnorm(h, nfH, T, d, EPS);
     const logits = B.matmul(nf, embH, T, d, V, { transB: true });
-    const ce = B.crossEntropy(logits, B.uploadU32(Uint32Array.from(tgt)), T, V, 1 / T);
-    lossRows.push({ rows: ce.rows, T: T });
-    accum('nf', gainGrad(B.matmul(ce.dl, embH, T, V, d), h, T, d));
-    accum('emb', B.matmul(ce.dl, nf, V, T, d, { transA: true }));
-    let dh = X.rmsnormBwd(B.matmul(ce.dl, embH, T, V, d), h, nfH, T, d, EPS);
+    // 損失遮罩：dl（已含 1/分母）逐列乘 0／1，被遮的列梯度為 0；分母＝計入位置數（沒有遮罩時就是 T，與舊行為相同）
+    const mk = lossMaskFor(lossMasks, k, T);
+    const ce = B.crossEntropy(logits, B.uploadU32(Uint32Array.from(tgt)), T, V, mk ? (mk.cnt > 0 ? 1 / mk.cnt : 0) : 1 / T);
+    const dl = mk ? B.mul(ce.dl, B.upload(maskRowsF32(mk.w, V))) : ce.dl;
+    lossRows.push({ rows: ce.rows, T: T, w: mk ? mk.w : null, cnt: mk ? mk.cnt : T });
+    accum('nf', gainGrad(B.matmul(dl, embH, T, V, d), h, T, d));
+    accum('emb', B.matmul(dl, nf, V, T, d, { transA: true }));
+    let dh = X.rmsnormBwd(B.matmul(dl, embH, T, V, d), h, nfH, T, d, EPS);
     for (let l = L - 1; l >= 0; l--) {
       const pre = 'L' + l + '.'; const P = (k) => S.P[pre + k], c = cache[l];
       const da = B.matmul(dh, P('Wd'), T, d, F, { transB: true });
@@ -486,7 +514,7 @@ async function fullParamStepDevice(o) {
     specsG.push([total, 1]);
     for (const nm of names) specsG.push([gavg[nm], S.P[nm].n]);
     const outG = await B.read(specsG);
-    let lossG = 0; lossRows.forEach((r, k) => { let sr = 0; for (let i = 0; i < r.T; i++) sr += outG[k][i]; lossG += (sr / r.T) / K; });
+    let lossG = 0; lossRows.forEach((r, k) => { lossG += seqLossOf(r, outG[k]) / K; });
     const grads = {}; names.forEach((nm, k) => { grads[nm] = outG[lossRows.length + 1 + k]; });
     return { loss: lossG, gradNorm: Math.sqrt(outG[lossRows.length][0]), grads: grads, applied: false, ms: (typeof performance !== 'undefined' ? performance : Date).now() - t0, stats: B.stats || null };
   }
@@ -508,7 +536,7 @@ async function fullParamStepDevice(o) {
   // 步末讀回：損失列與總平方和（每次讀回都要等 GPU 把這一步算完）
   const specs = lossRows.map((r) => [r.rows, r.T]); specs.push([total, 1]);
   const outs = await B.read(specs);
-  let loss = 0; lossRows.forEach((r, k) => { let sr = 0; for (let i = 0; i < r.T; i++) sr += outs[k][i]; loss += (sr / r.T) / K; });
+  let loss = 0; lossRows.forEach((r, k) => { loss += seqLossOf(r, outs[k]) / K; });
   S.t = t;
   const ms = (typeof performance !== 'undefined' ? performance : Date).now() - t0;
   return { loss: loss, gradNorm: Math.sqrt(outs[lossRows.length][0]), ms: ms, stats: B.stats || null };
@@ -544,4 +572,4 @@ function loadResident(device, S, snap) {
   return S;
 }
 
-module.exports = { fullParamStepDevice, makeResidentState, readResident, loadResident, paramList, dimsOf, WGSL_CLIP_COEF, extend, prewarmHeadGroups, warmSmallStep };
+module.exports = { fullParamStepDevice, makeResidentState, readResident, loadResident, paramList, dimsOf, WGSL_CLIP_COEF, extend, prewarmHeadGroups, warmSmallStep, lossMaskFor, maskRowsF32, seqLossOf };

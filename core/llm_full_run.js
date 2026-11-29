@@ -30,7 +30,9 @@ function packCheckpoint(o) {
 // 回傳 { records:[{step,loss,ms}], nextBatch, step, checkpoint? }
 async function runCudaweb(o) {
   const { job, rows, nn, device, cfg, init, fullParamStep, makeResidentState, readResident, loadResident, onStep, resumeCkpt, saveCheckpoint, sha256, encodeTensors, decodeTensors } = o;
+  const masks = o.masks || null;   // 損失遮罩（與 rows 同列數；null＝全部計入）
   if (!rows || !rows.length) throw new Error('llm_full：沒有資料列');
+  if (masks && masks.length !== rows.length) throw new Error('llm_full：masks 列數 ' + masks.length + ' 與 rows ' + rows.length + ' 不符');
   const S = makeResidentState(device, cfg, resumeCkpt ? null : init);
   let startStep = 0, nextBatch = 0;
   if (resumeCkpt) {
@@ -44,7 +46,7 @@ async function runCudaweb(o) {
   const records = [];
   for (let k = 1; k <= job.steps; k++) {
     const idx = batchIndex(nextBatch, k, rows.length);
-    const r = await fullParamStep({ nn, device, state: S, seqs: [rows[idx]], lr: job.lr, wd: job.wd, clip: job.clip });
+    const r = await fullParamStep({ nn, device, state: S, seqs: [rows[idx]], lossMasks: masks ? [masks[idx]] : null, lr: job.lr, wd: job.wd, clip: job.clip });
     const rec = { step: startStep + k, loss: r.loss, ms: Math.round(r.ms * 1000) / 1000 };
     records.push(rec);
     if (onStep) onStep(rec);
