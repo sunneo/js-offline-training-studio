@@ -1,0 +1,35 @@
+{
+  "name": "js-offline-training-studio",
+  "version": "1.0.0",
+  "description": "Offline training studio built on js-gpgpu. Skeleton; code not yet moved.",
+  "license": "MIT",
+  "author": "sunneo",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sunneo/js-offline-training-studio"
+  },
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "dependencies": {
+    "js-gpgpu": "^1.0.0"
+  },
+  "files": [
+    "index.js",
+    "core/",
+    "host/",
+    "web/",
+    "viewer/",
+    "training/",
+    "python/",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {}
+}
