@@ -62,6 +62,21 @@ function runPy(extra, tag) {
   check('跨實作：遮罩後第一步損失 JS 與 cpu-py（PyTorch，fp64）絕對誤差 < 1e-6', diff < 1e-6, { js: js.loss, py: pyMask[0].loss, diff });
   check('遮罩確實改變損失（與沒遮罩不同）', Math.abs(pyMask[0].loss - pyNone[0].loss) > 1e-9, { mask: pyMask[0].loss, none: pyNone[0].loss });
 
+  // 被遮的目標換掉，損失不變（cpu-py）：最後一個目標位置被遮；tokens[T] 只當目標、不是輸入
+  {
+    const maskLast = maskRow.slice(); maskLast[Tn - 1] = 0;
+    const maskLastPath = path.join(dir, 'mask_last.json');
+    fs.writeFileSync(maskLastPath, JSON.stringify(fx.batches.map(() => maskLast)));
+    const swapped = fx.batches.map((r) => r.slice());
+    swapped[0][Tn] = (swapped[0][Tn] + 7) % fx.cfg.V;
+    const swPath = path.join(dir, 'rows_swapped.json'); fs.writeFileSync(swPath, JSON.stringify(swapped));
+    try {
+      const a = runPy({ masks_file: maskLastPath }, 'mlast');
+      const b = runPy({ masks_file: maskLastPath, rows_file: swPath }, 'mlast_sw');
+      check('cpu-py：被遮目標換掉，第一步損失不變（絕對誤差 < 1e-12）', Math.abs(a[0].loss - b[0].loss) < 1e-12, { a: a[0].loss, b: b[0].loss });
+    } catch (e) { check('cpu-py：被遮目標換掉的執行', false, String(e.message)); }
+  }
+
   console.log('\n' + ok + ' passed, ' + bad + ' failed');
   if (bad) process.exit(1);
 })().catch((e) => { console.log('FAIL ' + (e && e.stack || e)); process.exit(1); });

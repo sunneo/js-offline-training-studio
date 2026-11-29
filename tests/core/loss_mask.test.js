@@ -68,6 +68,22 @@ const Tn = tokens.length - 1;   // 目標位置數
   let threw2 = false; try { await T.forward(fresh(), tokens, be, undefined, mask.map((x, i) => (i === 0 ? 2 : x))); } catch (e) { threw2 = /0 或 1/.test(String(e.message)); }
   check('值不是 0／1 會丟錯', threw2);
 
+  // 5. 被遮的目標不影響損失：tokens[T] 只是目標（輸入是 tokens[0..T)），把它換掉、它的位置被遮 → 損失與 dlogits 完全不變。
+  //    對照：換掉「提示」的輸入詞元會改變損失（提示是回覆的上文，因果模型必然如此）。
+  {
+    const maskPrompt = new Array(Tn).fill(0); for (let t = answerFrom; t < Tn; t++) maskPrompt[t] = 1;
+    maskPrompt[Tn - 1] = 0;   // 最後一個目標位置被遮（它只當目標，不是輸入）
+    const orig = await T.forward(fresh(), tokens, be, undefined, maskPrompt);
+    const swapped = tokens.slice(); swapped[Tn] = (tokens[Tn] + 7) % cfg.V;   // 換掉被遮目標
+    const sw = await T.forward(fresh(), swapped, be, undefined, maskPrompt);
+    check('被遮目標換掉：損失完全不變', orig.loss === sw.loss, { orig: orig.loss, sw: sw.loss });
+    let dd = 0; for (let i = 0; i < orig.cache.dl.length; i++) dd = Math.max(dd, Math.abs(orig.cache.dl[i] - sw.cache.dl[i]));
+    check('被遮目標換掉：dlogits 不變', dd === 0, { dd });
+    const inp = tokens.slice(); inp[1] = (tokens[1] + 5) % cfg.V;   // 換掉提示的輸入詞元
+    const ci = await T.forward(fresh(), inp, be, undefined, maskPrompt);
+    check('對照：換掉提示的輸入詞元會改變回覆損失（因果上文）', Math.abs(ci.loss - orig.loss) > 1e-9, { ci: ci.loss, orig: orig.loss });
+  }
+
   console.log('\n' + ok + ' passed, ' + bad + ' failed');
   if (bad) process.exit(1);
 })().catch((e) => { console.error(e); process.exit(1); });

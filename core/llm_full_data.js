@@ -3,7 +3,7 @@
 // 「小型語言模型（全參數訓練）」的共用工作檔（llm_full）：兩條後端（cudaweb、cpu-py）讀同一份。
 //   · 詞元：位元組級（UTF-8 位元組 0–255）＋ BOS=256、EOS=257；cfg.V 至少要 258。
 //   · 資料列：每行一筆 {"messages":[{role,content}…]} 或 {"text":"…"}，攤平成文字後切成長度 T+1 的不重疊窗口；尾端不足以 EOS 補齊。
-//   · 損失遮罩：目前每個位置都計損失（與 JS 的全參數步一致）。只計助理回答的遮罩尚未實作（見 PLAN，列為缺項）。
+//   · 損失遮罩：messages 資料只計助理回覆（rowsFromJsonl 回傳與窗口同長的 masks，1＝計入）；text 資料全部計入。兩條後端吃同一份 masks。
 // 純函式（不碰檔案系統；寫檔由呼叫端做）。檢查點與初始權重格式與 full_param_train.js／checkpoint_core.js 相同（fa-f32、fa-ckpt）。
 const BOS = 256, EOS = 257;
 
@@ -19,24 +19,51 @@ function flattenRow(obj) {
   return null;
 }
 
-// 整段 jsonl 文字 → 詞元列（窗口長 T+1）。回傳 { rows, skipped, lines }；skipped＝無法解析或沒有 messages／text 的行數。
+// 一筆原始資料 → 段落（文字＋是否計損失）。messages：只有助理的內容（與結尾換行）計損失；role 標籤、使用者與系統內容不計（SFT）。
+// text：全部計損失（一般語言模型）。攤平後的位元組與 flattenRow 完全相同。
+function segmentsOf(obj) {
+  if (obj && Array.isArray(obj.messages)) {
+    const segs = [];
+    obj.messages.forEach((m) => {
+      const role = String(m.role || 'user');
+      segs.push({ text: role + ': ', counted: false });
+      segs.push({ text: String(m.content == null ? '' : m.content) + '\n', counted: role === 'assistant' });
+    });
+    return segs;
+  }
+  if (obj && typeof obj.text === 'string') return [{ text: obj.text, counted: true }];
+  return null;
+}
+
+// 整段 jsonl 文字 → 詞元列（窗口長 T+1）與損失遮罩（每列長 T，對應目標位置 tokens[1..T]；1＝計入、0＝忽略）。
+// 只保留至少有一個計入位置的窗口（全遮的窗口沒有可學的東西）。回傳 { rows, masks, skipped, lines }。
+// skipped＝無法解析、沒有 messages／text、或沒有可計入的內容（messages 沒有助理回覆、text 為空）的行數。
 function rowsFromJsonl(jsonlText, T, V) {
   if (V < 258) throw new Error('llm_full：cfg.V 至少要 258（256 個位元組＋BOS／EOS）');
-  const rows = []; let skipped = 0, lines = 0;
+  const rows = [], masks = []; let skipped = 0, lines = 0;
   String(jsonlText || '').split(/\r?\n/).forEach((ln) => {
     if (!ln.trim()) return;
     lines++;
     let obj = null; try { obj = JSON.parse(ln); } catch (e) { obj = null; }
-    const txt = flattenRow(obj);
-    if (txt == null || !txt.length) { skipped++; return; }
-    const ids = [BOS].concat(utf8Bytes(txt), [EOS]);
+    const segs = segmentsOf(obj);
+    if (!segs) { skipped++; return; }
+    // 逐位元組展開：ids（含 BOS、EOS）與 cm（該位置作為目標時是否計入；BOS 不是目標，EOS 恆計入）
+    const ids = [BOS], cm = [0];
+    segs.forEach((sg) => { utf8Bytes(sg.text).forEach((x) => { ids.push(x); cm.push(sg.counted ? 1 : 0); }); });
+    ids.push(EOS); cm.push(1);
+    let body = 0; for (let k = 1; k < ids.length - 1; k++) body += cm[k];
+    if (body === 0) { skipped++; return; }
     for (let i = 0; i < ids.length; i += T + 1) {
       const w = ids.slice(i, i + T + 1);
       while (w.length < T + 1) w.push(EOS);
-      rows.push(w);
+      const mk = [];
+      // 補位（EOS）位置維持計入（1），與舊行為相同；損失遮罩只決定真正的內容位置（提示＝0）
+      for (let t = 0; t < T; t++) { const k = i + 1 + t; mk.push(k < ids.length ? cm[k] : 1); }
+      if (!mk.some((x) => x === 1)) continue;
+      rows.push(w); masks.push(mk);
     }
   });
-  return { rows, skipped, lines };
+  return { rows, masks, skipped, lines };
 }
 
 // 預先打包好的窗口（P2：預訓練讀取器產生）→ 檢查後原樣回傳。每列必須是長 T+1 的整數陣列，值在 [0, V)。
@@ -92,5 +119,5 @@ function initTensorList(init) {
   return lst;
 }
 
-return { makeInit, initTensorList, BOS, EOS, utf8Bytes, flattenRow, rowsFromJsonl, makeJob, dataSha256, validateRows };
+return { makeInit, initTensorList, BOS, EOS, utf8Bytes, flattenRow, segmentsOf, rowsFromJsonl, makeJob, dataSha256, validateRows };
 });
