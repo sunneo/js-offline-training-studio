@@ -22,3 +22,11 @@ windows = [list(w) for w in out["input_ids"]]
 json.dump({"T": T, "eos": EOS, "method": "datasets.Dataset.map(group_texts) with datasets " + datasets.__version__,
            "windows": windows}, open("p2_pack_expected_datasets.json", "w", encoding="utf-8"), ensure_ascii=False)
 print("windows", len(windows))
+
+# 第二份參考：同一批資料、batch_size=4（datasets 的 batched map 逐批切，每批丟自己的尾端）。
+# 用來記錄「datasets 逐批打包會丟詞元」這個行為差異；讀取器採整條串流（與 batch_size＝列數時相同），不照 datasets 逐批丟尾端。
+out4 = ds.map(group_texts, batched=True, batch_size=4, remove_columns=ds.column_names)
+w4 = [list(w) for w in out4["input_ids"]]
+json.dump({"T": T, "eos": EOS, "batch_size": 4, "method": "datasets.Dataset.map(group_texts, batch_size=4) with datasets " + datasets.__version__,
+           "windows": w4}, open("p2_pack_expected_datasets_bs4.json", "w", encoding="utf-8"), ensure_ascii=False)
+print("bs4 windows", len(w4))

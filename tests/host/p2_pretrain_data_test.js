@@ -74,6 +74,23 @@ async function check(name, fn) {
     assert.deepStrictEqual(got, ref.windows);
   });
 
+  await check('datasets（真的套件，5.2.0）：等價重現（p2_pack_expected.json）與 datasets 的整批輸出逐位相同', () => {
+    const eq = JSON.parse(fs.readFileSync(path.join(FIX, 'p2_pack_expected.json'), 'utf8')).windows;
+    const ds = JSON.parse(fs.readFileSync(path.join(FIX, 'p2_pack_expected_datasets.json'), 'utf8')).windows;
+    assert.deepStrictEqual(eq, ds);
+  });
+
+  await check('datasets 逐批打包（batch_size=4）會少窗口（每批丟自己的尾端）：讀取器不照做，採整條串流（記錄行為差異）', async () => {
+    const ds4 = JSON.parse(fs.readFileSync(path.join(FIX, 'p2_pack_expected_datasets_bs4.json'), 'utf8'));
+    const ds = JSON.parse(fs.readFileSync(path.join(FIX, 'p2_pack_expected_datasets.json'), 'utf8'));
+    assert.strictEqual(ds4.windows.length, 60);
+    assert.ok(ds4.windows.length < ds.windows.length, 'datasets 逐批應該少窗口');
+    const r = P.createPretrainReader(readerOpts([memShard('a', shardBytes)], { T: 12 }));
+    let n = 0;
+    for (;;) { const b = await r.nextBatch(1); if (!b) break; n++; }
+    assert.strictEqual(n, ds.windows.length, '讀取器應與整條串流（62）相同，不應照 datasets 逐批丟尾端');
+  });
+
   await check('分段大小 7、64、65536 產生的窗口完全相同（切行與分段無關）', async () => {
     const res = [];
     for (const cs of [7, 64, 65536]) {
