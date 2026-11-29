@@ -28,6 +28,10 @@ button.pri{background:var(--ac);border-color:var(--ac);color:#fff}button.dng{col
 .todo{border:1px dashed var(--bd);padding:10px;border-radius:6px;color:var(--mut)}
 .grp{margin:10px 0 4px;font-weight:600}.row{display:flex;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid var(--bd);flex-wrap:wrap}.row .n{flex:1;min-width:120px;word-break:break-all}
 .card{border:1px solid var(--bd);border-radius:6px;padding:8px;margin:8px 0;background:var(--sf)}
+#home{display:none;flex:1;min-height:0;overflow:auto;padding:6px 14px 24px}body.home #home{display:block}body.home #main{display:none}#home>*{max-width:900px;margin-left:auto;margin-right:auto}
+#more{position:fixed;right:8px;top:38px;z-index:20;display:none;flex-direction:column;background:var(--bg);border:1px solid var(--bd);border-radius:8px;box-shadow:0 6px 18px #0005;padding:4px;min-width:200px}
+#more button{border:0;border-radius:5px;text-align:left;padding:7px 12px;font-size:13px;background:transparent}#more button:hover,#more button:focus-visible{background:var(--hl);outline:none}
+.gd-hint{color:var(--wn);font-size:12px;margin:8px auto}
 .gd-steps{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
 .gd-st{display:flex;align-items:center;gap:6px;padding:3px 12px;border:1px solid var(--bd);border-radius:14px;color:var(--mut);font-size:12px}.gd-st b{font-size:12px}
 .gd-st.act{border-color:var(--ac);color:var(--fg);background:var(--hl)}.gd-st.done{color:var(--ok)}.gd-st.skip{opacity:.6;border-style:dashed}
@@ -52,8 +56,8 @@ canvas{width:100%;height:60px;border:1px solid var(--bd);border-radius:4px;backg
 </style></head><body>
 __SHIM__
 <header><b>🏭 離線訓練工作室</b><span class="badge" id="mode">載入中…</span><span class="sp"></span>
-<button id="bReset" title="把分頁位置、分隔線、最大化都還原成預設">還原版面</button></header>
-<div id="main"><div class="pane" id="pL"></div><div id="split" title="拖曳調整寬度；雙擊還原"></div><div class="pane" id="pR"></div></div>
+<button id="bHome" style="display:none" title="回到引導訓練">回到引導訓練</button><button id="bMore" aria-haspopup="menu" aria-expanded="false" title="開啟其他工具（資料匯入、資料集、評量…）">更多工具</button><button id="bReset" title="把分頁位置、分隔線、最大化都還原成預設">還原版面</button></header>
+<div id="home"></div><div id="main"><div class="pane" id="pL"></div><div id="split" title="拖曳調整寬度；雙擊還原"></div><div class="pane" id="pR"></div></div>
 <div id="menu"></div>
 <script>__LAYOUT__</script>
 <script>__LORA_MANAGE__</script>
@@ -61,7 +65,7 @@ __SHIM__
 <script>__GUIDED__</script>
 <script>
 (function(){
-var CFG=__CFG__;function applyTheme(t){if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)}applyTheme(CFG.theme);window.addEventListener('message',function(e){var d=e.data;if(d&&d.__fa_theme)applyTheme(d.__fa_theme);if(d&&d.__fa_modeltypes){MTYPES=d.__fa_modeltypes.list||[];GUARDS=d.__fa_modeltypes.guards||{};MT_MISSING=!!d.__fa_modeltypes.missing;if(typeof refresh==='function')refresh('train')}});
+var CFG=__CFG__;function applyTheme(t){if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)}applyTheme(CFG.theme);window.addEventListener('message',function(e){var d=e.data;if(d&&d.__fa_theme)applyTheme(d.__fa_theme);if(d&&d.__fa_modeltypes){MTYPES=d.__fa_modeltypes.list||[];GUARDS=d.__fa_modeltypes.guards||{};MT_MISSING=!!d.__fa_modeltypes.missing;if(typeof refresh==='function')refresh('train');if(typeof homeHint==='function')homeHint()}});
 var STZH={running:'訓練中',paused:'已暫停',finishing:'收尾中',finished:'已完成',error:'出錯',stopped:'已停止',idle:'待命'};var BASE='http://mock.local',Lay=FaStudioLayout,$=function(s){return document.querySelector(s)};
 var L=Lay.defaults(),INFO={},TITLE={};Lay.TABS.forEach(function(t){TITLE[t.id]=t.icon+' '+t.title});
 function h(tag,a,kids){var e=document.createElement(tag);if(a)for(var k in a){if(k==='text')e.textContent=a[k];else if(k.slice(0,2)==='on')e.addEventListener(k.slice(2),a[k]);else if(a[k]!==false&&a[k]!=null)e.setAttribute(k,a[k]===true?'':a[k])}
@@ -128,7 +132,7 @@ function render(sides){applySize();(sides||['left','right']).forEach(function(s)
   if(s===detSide()&&dtAct){var d=DT.filter(function(x){return x.id===dtAct})[0];if(d){cur[s]='detail:'+d.id;pr=renderDetail(d,body)}else dtAct=null}
   if(!pr){cur[s]=id;if(id)pr=show(id,body)}
   var back=function(){if(cur[s]===wasCur&&keep)body.scrollTop=keep};back();Promise.resolve(pr).then(back,back);setTimeout(back,150)})}
-$('#bReset').onclick=async function(){var r=await api('POST','/api/prefs',{reset:true});L=Lay.normalize(r.layout);render()};
+$('#bReset').onclick=async function(){var r=await api('POST','/api/prefs',{reset:true});L=Lay.normalize(r.layout);if(VIEW!=='guided')render()};
 (function(){var sp=$('#split'),down=false;sp.addEventListener('pointerdown',function(e){down=true;sp.setPointerCapture(e.pointerId)});
  sp.addEventListener('pointermove',function(e){if(!down)return;var m=$('#main').getBoundingClientRect(),stack=$('#main').classList.contains('stack');L=Lay.setSplit(L,stack?Lay.ratioFromPointer(e.clientY,m.top,m.height):Lay.ratioFromPointer(e.clientX,m.left,m.width));applySize()});
  sp.addEventListener('pointerup',function(){if(down){down=false;save()}});sp.addEventListener('dblclick',function(){L=Lay.resetSplit(L);save();applySize()});
@@ -447,12 +451,12 @@ T.train=async function(body){
  var kinds=[['lora','LoRA（語言模型）'],['trainer','離線訓練器'],['colu','CoLU'],['uml','UML 設計'],['blockly','積木課程'],['matrix','矩陣層']];
  var ksel=h('select',{},kinds.map(function(k){return h('option',{value:k[0],text:k[1]})}));var out=h('div');
  /* 簡單模式（精靈，一步一步照著填）／進階模式（原本全部欄位）：選擇記在這個瀏覽器，下次開啟沿用 */
- var MODE='simple';try{MODE=localStorage.getItem('fa_train_mode')||'simple'}catch(e){}
+ var MODE='simple';try{MODE=localStorage.getItem('fa_train_mode')||'simple'}catch(e){}if(window.__faTrainMode)MODE=window.__faTrainMode;
  var adv=h('div'),wiz=h('div');adv.appendChild(h('label',{text:'訓練種類'}));adv.appendChild(ksel);adv.appendChild(out);
  var bSimple=h('button',{text:'🧭 簡單模式（一步一步）'}),bAdv=h('button',{text:'🛠 進階模式（全部設定）'});
  function setMode(m){MODE=m;try{localStorage.setItem('fa_train_mode',m)}catch(e){}bSimple.className=m==='simple'?'pri':'';bAdv.className=m==='adv'?'pri':'';wiz.style.display=m==='simple'?'':'none';adv.style.display=m==='adv'?'':'none';if(m==='simple')trainWizard(wiz);else if(!setMode.built){setMode.built=true;build()}}
  bSimple.onclick=function(){setMode('simple')};bAdv.onclick=function(){setMode('adv')};
- body.appendChild(modelTypePanel(function(){refresh('train')}));body.appendChild(guidedEntryPanel());body.appendChild(h('div',{'class':'row'},[bSimple,bAdv]));body.appendChild(wiz);body.appendChild(adv);
+ body.appendChild(modelTypePanel(function(){refresh('train')}));body.appendChild(h('div',{'class':'row'},[bSimple,bAdv]));body.appendChild(wiz);body.appendChild(adv);
  var buildTok=0;async function build(){var my=++buildTok;out.textContent='';var mc=mtGet();if(mc&&mc.status!=='done'){out.appendChild(mtWarn(mc));out.appendChild(mtStartBtn(mc));return}if(mc&&mc.goal==='lora'&&ksel.value!=='lora')ksel.value='lora';var kind=ksel.value,r=await api('GET','/api/backends?kind='+kind);if(my!==buildTok)return;if(r.ok===false){out.appendChild(h('div',{'class':'warn',text:'讀取運算後端失敗：'+r.error}));return}
   if(r.backends&&r.backends.some(function(b){return b.probing}))setTimeout(function(){if(my===buildTok)build()},1500);
   /* 2026-11-12：純處理器不可用（缺套件／版本太舊）時，使用者正在照指令安裝——每 8 秒自動重探，裝好就自己變可用，不必切分頁或重啟 */
@@ -954,9 +958,24 @@ async function pollTrain(prog,cv,once){clearTimeout(pollTrain.t);var r=await api
  prog.firstChild.textContent='狀態：'+(STZH[r.state]||r.state)+'　step '+r.step+'　loss '+(r.loss==null?'—':Number(r.loss).toFixed(4))+'　用時 '+Math.round(r.elapsedMs/1000)+' 秒'+(r.errors&&r.errors.length?'　錯誤：'+r.errors.join(' | '):'');
  var c=cv.getContext('2d');c.clearRect(0,0,cv.width,cv.height);var hs=lossHist.slice(-200);if(hs.length>1){var mx=Math.max.apply(null,hs.map(function(p){return p.l})),mn=Math.min.apply(null,hs.map(function(p){return p.l}));c.strokeStyle='#58a6ff';c.beginPath();hs.forEach(function(p,i){var x=i/(hs.length-1)*cv.width,y=cv.height-4-(mx===mn?.5:(p.l-mn)/(mx-mn))*(cv.height-8);i?c.lineTo(x,y):c.moveTo(x,y)});c.stroke()}
  if(r.running)pollTrain.t=setTimeout(function(){pollTrain(prog,cv)},2000)}
+/* ===== 主畫面＝引導入口（四步驟）；其他功能放在「更多工具」，點了才開對應的原有分頁（沿用窗格與分頁機制，開在單獨一欄，不重寫面板內容） ===== */
+var VIEW='guided';
+function setView(v){VIEW=v;document.body.classList.toggle('home',v==='guided');$('#bHome').style.display=v==='guided'?'none':''}
+function closeMore(){var m=$('#more');if(m)m.style.display='none';$('#bMore').setAttribute('aria-expanded','false')}
+function openTool(id,adv){window.__faTrainMode=adv?'adv':null;closeMore();setView('tools');var r=Lay.openTab(L,id),N=r.ok?r.layout:L,side=Lay.sideOf(N,id);N=Lay.activate(N,id);N.max=side;dtAct=null;setL(N)}
+var MORE=[['資料匯入','ingest'],['資料集','datasets'],['領域','domains'],['評量','eval'],['LoRA 登錄','lora'],['資產清單','assets'],['流程','pipeline'],['老師','teacher'],['紀錄','log'],['進階模式（全部設定）','train',1]];
+function buildMore(){var m=h('div',{id:'more',role:'menu','aria-label':'更多工具'});
+ MORE.forEach(function(it){m.appendChild(h('button',{type:'button',role:'menuitem','data-tool':it[1]+(it[2]?'-adv':''),text:it[0],onclick:function(){openTool(it[1],!!it[2])}}))});document.body.appendChild(m);
+ $('#bMore').onclick=function(e){e.stopPropagation();var open=m.style.display==='flex';m.style.display=open?'none':'flex';this.setAttribute('aria-expanded',open?'false':'true');if(!open){var b=m.querySelector('button');if(b)b.focus()}};
+ document.addEventListener('click',function(e){if(!m.contains(e.target))closeMore()});
+ document.addEventListener('keydown',function(e){if(e.key==='Escape'&&m.style.display==='flex'){closeMore();$('#bMore').focus()}});
+ m.addEventListener('keydown',function(e){var bs=Array.prototype.slice.call(m.querySelectorAll('button')),i=bs.indexOf(document.activeElement);if(e.key==='ArrowDown'){e.preventDefault();bs[(i+1)%bs.length].focus()}else if(e.key==='ArrowUp'){e.preventDefault();bs[(i-1+bs.length)%bs.length].focus()}})}
+/* 只有登錄表真的沒接上才提示（小字，不佔整條橫幅） */
+function homeHint(){var el=$('#gdHint');if(!el)return;var bad=MT_MISSING||!MTYPES.length;el.style.display=bad?'':'none';el.textContent=bad?'提示：模型類型登錄表沒有接上，「進階模式」只能用既有的訓練；請重新整理工作室。':''}
+function initHome(){buildMore();$('#bHome').onclick=function(){setView('guided')};var hm=$('#home');hm.appendChild(guidedEntryPanel());hm.appendChild(h('div',{id:'gdHint','class':'gd-hint',role:'status'}));homeHint();setView('guided')}
 // ===== 啟動 =====
 try{var ws=new WebSocket('ws://mock.local/ws');ws.onmessage=function(ev){try{var m=JSON.parse(ev.data);if(m.type==='asset_changed')refresh('assets');if(m.type==='log')refresh('log')}catch(_){}}}catch(e){}
 (async function(){try{INFO=await api('GET','/api/info');$('#mode').textContent=INFO.desktop?'桌面版':(INFO.webTrain?'網頁版（頁內處理器訓練，較慢；可匯出入）':'網頁版（不能訓練，可匯出入）');$('#mode').className='badge '+(INFO.desktop?'ok':'wn')}catch(e){$('#mode').textContent='無法連線'}
- try{var p=await api('GET','/api/prefs');if(p&&p.layout)L=Lay.normalize(p.layout)}catch(e){}render()})();
+ try{var p=await api('GET','/api/prefs');if(p&&p.layout)L=Lay.normalize(p.layout)}catch(e){}initHome()})();
 })();
 </script></body></html>
