@@ -43,6 +43,7 @@ __SHIM__
 <script>__LAYOUT__</script>
 <script>__LORA_MANAGE__</script>
 <script>__PIPELINE_VIEW__</script>
+<script>__GUIDED__</script>
 <script>
 (function(){
 var CFG=__CFG__;function applyTheme(t){if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)}applyTheme(CFG.theme);window.addEventListener('message',function(e){var d=e.data;if(d&&d.__fa_theme)applyTheme(d.__fa_theme);if(d&&d.__fa_modeltypes){MTYPES=d.__fa_modeltypes.list||[];GUARDS=d.__fa_modeltypes.guards||{};MT_MISSING=!!d.__fa_modeltypes.missing;if(typeof refresh==='function')refresh('train')}});
@@ -436,7 +437,7 @@ T.train=async function(body){
  var bSimple=h('button',{text:'🧭 簡單模式（一步一步）'}),bAdv=h('button',{text:'🛠 進階模式（全部設定）'});
  function setMode(m){MODE=m;try{localStorage.setItem('fa_train_mode',m)}catch(e){}bSimple.className=m==='simple'?'pri':'';bAdv.className=m==='adv'?'pri':'';wiz.style.display=m==='simple'?'':'none';adv.style.display=m==='adv'?'':'none';if(m==='simple')trainWizard(wiz);else if(!setMode.built){setMode.built=true;build()}}
  bSimple.onclick=function(){setMode('simple')};bAdv.onclick=function(){setMode('adv')};
- body.appendChild(modelTypePanel(function(){refresh('train')}));body.appendChild(h('div',{'class':'row'},[bSimple,bAdv]));body.appendChild(wiz);body.appendChild(adv);
+ body.appendChild(modelTypePanel(function(){refresh('train')}));body.appendChild(guidedEntryPanel());body.appendChild(h('div',{'class':'row'},[bSimple,bAdv]));body.appendChild(wiz);body.appendChild(adv);
  var buildTok=0;async function build(){var my=++buildTok;out.textContent='';var mc=mtGet();if(mc&&mc.status!=='done'){out.appendChild(mtWarn(mc));out.appendChild(mtStartBtn(mc));return}if(mc&&mc.goal==='lora'&&ksel.value!=='lora')ksel.value='lora';var kind=ksel.value,r=await api('GET','/api/backends?kind='+kind);if(my!==buildTok)return;if(r.ok===false){out.appendChild(h('div',{'class':'warn',text:'讀取運算後端失敗：'+r.error}));return}
   if(r.backends&&r.backends.some(function(b){return b.probing}))setTimeout(function(){if(my===buildTok)build()},1500);
   /* 2026-11-12：純處理器不可用（缺套件／版本太舊）時，使用者正在照指令安裝——每 8 秒自動重探，裝好就自己變可用，不必切分頁或重啟 */
@@ -708,6 +709,46 @@ function coopPanel(out){
 }
 /* 全參數（llm_full）：後端選單含「自動」；顯示自動選擇的結果（選了誰、各後端試跑步時、原因、是否來自快取） */
 function coopNoteText(prefs,canEnable){var on=!!(prefs&&prefs.enabled);var t=on?'協作：已開啟（偏好；本次開始時會帶入）':'協作：已關閉（預設關；開啟請用上方的協作面板）';if(canEnable&&canEnable.ok===false)t+='；cudaweb 不可用：'+(canEnable.reason||'原因未知');return t}
+/* 引導入口（LLM → 推理）：選擇、格式與預設來自 core/guided_entry.js（__GUIDED__ 內聯成 window.FaGuidedEntry）；這裡只接畫面與 /api/llmfull/start。
+   目前主行程只接了 SFT（llmfull），DPO／GRPO 的路由尚未接上，選了會誠實說明，不會假裝在訓練。 */
+function guidedEntryPanel(){
+  var box=h('div',{style:'margin-top:6px'});box.appendChild(h('div',{'class':'grp',text:'引導入口（LLM → 推理）'}));
+  var G=window.FaGuidedEntry;
+  if(!G){box.appendChild(h('div',{'class':'warn',text:'引導核心未載入（建置缺少 core/guided_entry.js）'}));return box}
+  var leaves=G.listNodes(G.TREE).filter(function(n){return n.leaf});
+  var sel=h('select',{});leaves.forEach(function(n){sel.appendChild(h('option',{value:n.id,text:n.label+(n.status==='available'?'':'（尚未提供）')}))});
+  var objs={};var objRow=h('div',{'class':'row'});
+  [['sft','基礎（SFT）'],['grpo','GRPO'],['dpo','DPO']].forEach(function(o){var cb=h('input',{type:'checkbox'});cb.checked=o[0]==='sft';objs[o[0]]=cb;objRow.appendChild(h('label',{},[cb,h('span',{text:' '+o[1]+'  '})]))});
+  var nm=h('input',{type:'text',placeholder:'模型名稱',style:'width:160px'});
+  var st=h('input',{type:'number',min:'1',value:String(G.REASON_DEFAULTS.train.steps),style:'width:80px'});
+  var q=h('textarea',{rows:'2',placeholder:'問題（使用者）',style:'width:100%'});
+  var think=h('textarea',{rows:'2',placeholder:'思考過程（放進 <think>…</think>）',style:'width:100%'});
+  var ans=h('input',{type:'text',placeholder:'答案（標籤之後）',style:'width:100%'});
+  var msg=h('div',{style:'font-size:12px;margin-top:4px;white-space:pre-wrap'});
+  function picked(){return Object.keys(objs).filter(function(k){return objs[k].checked})}
+  var chk=h('button',{text:'檢查這條路',onclick:function(){var p=G.plan(sel.value,{objectives:picked()});
+    if(!p.ok){msg.textContent=p.missing||p.error||'不能走這條路';return}
+    msg.textContent='格式：'+p.format+'；後端：'+p.backend+'；目標：'+p.objectives.join('、')+'；步數 '+p.train.steps+'，lr '+p.train.lr+'，wd '+p.train.wd+'，clip '+p.train.clip}});
+  var go=h('button',{'class':'pri',text:'開始訓練',onclick:async function(){
+    var p=G.plan(sel.value,{objectives:picked()});
+    if(!p.ok){msg.textContent=p.missing||p.error||'不能走這條路';return}
+    var unsupported=p.objectives.filter(function(k){return k!=='sft'});
+    if(unsupported.length){msg.textContent='「'+unsupported.join('、')+'」的訓練路由尚未接上主行程（後端驅動已有：python/llm_post_cpu.py，cudaweb 步已對拍）。目前只能開始「基礎（SFT）」，請取消勾選後再開始。';return}
+    if(!q.value.trim()||!ans.value.trim()){msg.textContent='請填問題與答案';return}
+    var line=JSON.stringify({messages:[{role:'user',content:q.value.trim()},{role:'assistant',content:G.formatThinkAnswer(think.value.trim(),ans.value.trim())}]});
+    /* 引導入口預設後端 auto 尚未驗證完成，這裡先用 cudaweb（與全參數面板的預設相同） */
+    var r=await api('POST','/api/llmfull/start',{name:nm.value.trim(),backend:'cudaweb',steps:parseInt(st.value,10)||p.train.steps,trainText:line,coop:{enabled:false,batch:4}});
+    if(r.ok===false){msg.textContent=r.error||'開始失敗';return}
+    msg.textContent='已開始（後端：'+r.backend+'；格式：'+p.format+'；步數 '+(parseInt(st.value,10)||p.train.steps)+'）'}});
+  var status=h('button',{text:'看狀態',onclick:async function(){var s=await api('GET','/api/llmfull/status');
+    msg.textContent=s&&s.ok!==false?('狀態：'+(s.state||'未知')+'；已記錄 '+((s.records||[]).length)+' 步'+((s.records&&s.records.length)?('；最後一步損失 '+s.records[s.records.length-1].loss):'')):(s&&s.error||'讀取失敗')}});
+  box.appendChild(h('div',{'class':'row'},[h('span',{text:'入口'}),sel]));
+  box.appendChild(objRow);
+  box.appendChild(h('div',{'class':'row'},[h('span',{text:'名稱'}),nm,h('span',{text:' 步數'}),st]));
+  box.appendChild(q);box.appendChild(think);box.appendChild(ans);
+  box.appendChild(h('div',{'class':'row'},[chk,go,status]));box.appendChild(msg);
+  return box;
+}
 function llmFullPanel(out){
   var box=h('div',{style:'margin-top:6px'});out.appendChild(h('div',{'class':'grp',text:'全參數訓練（llm_full）'}));out.appendChild(box);
   var nm=h('input',{type:'text',placeholder:'名稱',style:'width:160px'});
