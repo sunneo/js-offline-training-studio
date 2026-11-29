@@ -76,5 +76,189 @@ function parseThinkAnswer(text) {
   return { think: m[1], answer: m[2] };
 }
 
-return { TREE, listNodes, findNode, plan, REASON_DEFAULTS, formatThinkAnswer, parseThinkAnswer };
+// ===== 四步驟引導（主題 → 方向 → 資料 → 開始）：能力是集合，不是互斥葉節點 =====
+// 工具呼叫的資料與評量在 toolcall_core.js；畫面內聯時它排在本檔之後，所以這裡執行時才取用。
+function TC() { return (typeof module === 'object' && module.exports) ? require('./toolcall_core.js') : (typeof self !== 'undefined' ? self : globalThis).FaToolcall; }
+
+const TOPICS = [
+  { id: 'lm', label: '語言模型', desc: '對話、先想再答、呼叫工具', status: 'available' },
+  { id: 'vlm', label: '看圖說話', desc: '影像加文字：合成影像加文字，用最小視覺編碼器（不是真實照片）', status: 'available' },
+  { id: 'draw', label: '畫圖', desc: '輸入文字，輸出圖', status: 'missing', missing: '尚未提供：還缺圖像生成需要的運算（卷積、正規化、時間嵌入）、雜訊排程與取樣迴圈。' },
+];
+const ABILITIES = [
+  { id: 'think', label: '先想再答', desc: '先寫出思考過程，再給答案' },
+  { id: 'tool', label: '會用工具', desc: '學會呼叫函式，再用工具結果回答' },
+];
+const METHODS = [
+  { id: 'sft', label: '基礎', desc: '照範例學（目前可開始）', wired: true },
+  { id: 'dpo', label: '偏好對比', desc: '學「兩個答案哪個比較好」', wired: false },
+  { id: 'grpo', label: '獎勵', desc: '依獎勵分數調整', wired: false },
+];
+const MOE_NOTE = '專家混合：訓練路由尚未接上，這次是一般的密集模型，不是專家混合。';
+const MOE_CPU_NOTE = '專家混合目前只有處理器（cpu-py）能訓練，這次會用處理器跑，比顯示卡慢。';
+
+// 依能力集合決定資料格式：chat＝一般對話、think_answer＝先想再答、toolcall＝會用工具、think_toolcall＝兩者合用、vlm＝看圖說話
+function formatFor(topic, abilities) {
+  if (topic === 'vlm') return 'vlm';
+  const a = new Set(abilities || []);
+  if (a.has('think') && a.has('tool')) return 'think_toolcall';
+  if (a.has('tool')) return 'toolcall';
+  if (a.has('think')) return 'think_answer';
+  return 'chat';
+}
+const FORMAT_LABEL = { chat: '一般對話', think_answer: '先想再答', toolcall: '會用工具', think_toolcall: '先想再用工具再答', vlm: '看圖說話' };
+const FORMAT_FLOW = {
+  chat: '使用者問題 → 助理回答',
+  think_answer: '使用者問題 → 思考 → 最後回答',
+  toolcall: '使用者問題 → 呼叫工具 → 工具結果 → 最後回答',
+  think_toolcall: '使用者問題 → 思考 → 呼叫工具 → 工具結果 → 最後回答',
+  vlm: '影像（合成種子）加使用者問題 → 助理回答',
+};
+
+// 選擇結果。sel：{ topic, abilities:[], moe:bool, methods:[], backend, train, caps }。
+// caps 是伺服器回報的能力（GET /api/llmfull/capabilities 的 { moe:{ cpuPy, cudaweb } }）；沒有 caps 或旗標都沒開＝專家混合的訓練路由沒接，據實說明。
+function planGuided(sel) {
+  const s = sel || {};
+  const topic = TOPICS.find((t) => t.id === s.topic);
+  if (!topic) return { ok: false, error: '請先選一個主題' };
+  if (topic.status !== 'available') return { ok: false, topic: topic, missing: topic.missing };
+  const abilities = (s.abilities || []).filter((x) => ABILITIES.some((a) => a.id === x));
+  const methodsIn = (s.methods && s.methods.length ? s.methods : ['sft']).filter((x) => METHODS.some((m) => m.id === x));
+  if (!methodsIn.length) return { ok: false, topic: topic, error: '訓練方式請選基礎、偏好對比或獎勵其中之一' };
+  const format = formatFor(topic.id, abilities);
+  const moeOn = topic.id === 'lm' && !!s.moe;
+  const moe = moeOn ? { experts: 2, k: 1, aux: 0.01 } : null;
+  const mc = s.caps && s.caps.moe;
+  const moeCpu = !!(mc && mc.cpuPy), moeGpu = !!(mc && mc.cudaweb);
+  const routeWired = moeOn ? (moeCpu || moeGpu) : true; // 依伺服器實況帶出，不寫死
+  const notes = [];
+  if (topic.id === 'vlm') notes.push(findNode(TREE, 'vlm').note);
+  if (moeOn && !routeWired) notes.push(MOE_NOTE);
+  if (moeOn && routeWired && !moeGpu) notes.push(MOE_CPU_NOTE);
+  const backend = moeOn && routeWired && !moeGpu ? 'cpu-py' : (s.backend || 'cudaweb');
+  const unsupported = methodsIn.filter((m) => !METHODS.find((x) => x.id === m).wired);
+  return {
+    ok: true, topic: topic, abilities: abilities, format: format, formatLabel: FORMAT_LABEL[format], flow: FORMAT_FLOW[format],
+    objectives: methodsIn, unsupported: unsupported,
+    startBlocked: unsupported.length ? '「' + unsupported.map((m) => METHODS.find((x) => x.id === m).label).join('、') + '」的訓練路由還沒接上，現在只能開始「基礎」。請改選基礎。' : null,
+    backend: backend, moe: moe, routeWired: routeWired, notes: notes,
+    train: Object.assign({}, REASON_DEFAULTS.train, s.train || {}),
+  };
+}
+
+// 第四步的一行摘要。machine：{ gpu: true|false|null }，沒有量過就不寫時間數字
+function summaryLine(p, machine) {
+  if (!p || !p.ok) return '';
+  const parts = [p.topic.label + (p.topic.id === 'lm' ? '（' + p.formatLabel + '）' : ''), '後端 ' + (p.backend === 'cudaweb' ? '顯示卡運算' : p.backend === 'cpu-py' ? '處理器' : p.backend), '訓練 ' + p.train.steps + ' 步'];
+  const g = machine && machine.gpu;
+  parts.push(g === true ? '這台偵測到 GPU' : g === false ? '這台沒有偵測到 GPU，會很慢或無法開始' : '這台是否有 GPU：還沒確認');
+  return parts.join('；');
+}
+
+// ---- 內建範例（每個主題各一組；真的資料，第一次使用不用自己編）----
+const SAMPLE_QA = [
+  ['台灣最高的山是哪一座？', '玉山，標高約三千九百五十二公尺。', '題目問最高的山，台灣最高峰是玉山。'],
+  ['一年有幾個月？', '一年有十二個月。', '這是常識，一年分成十二個月。'],
+  ['水在攝氏幾度結冰？', '在一般氣壓下，水在攝氏零度結冰。', '水的冰點在一般氣壓下是零度。'],
+  ['三乘以四等於多少？', '三乘以四等於十二。', '三個四相加：4+4+4=12。'],
+  ['太陽從哪個方向升起？', '太陽從東方升起。', '地球自西向東自轉，所以看到太陽從東邊出來。'],
+  ['一個星期有幾天？', '一個星期有七天。', '星期一到星期日，共七天。'],
+];
+const SAMPLE_TOOL = [
+  { q: '台北現在天氣如何？', call: { name: 'get_weather', arguments: { city: '台北' } }, result: '台北：多雲，攝氏二十四度', a: '台北現在多雲，約二十四度。', t: '要知道即時天氣，需要查天氣的工具，城市是台北。' },
+  { q: '高雄的天氣，用攝氏？', call: { name: 'get_weather', arguments: { city: '高雄', unit: 'celsius' } }, result: '高雄：晴，攝氏三十一度', a: '高雄現在天氣晴，攝氏三十一度。', t: '使用者指定攝氏，呼叫天氣工具並帶入單位。' },
+  { q: '3 加 4 是多少？', call: { name: 'add', arguments: { a: 3, b: 4 } }, result: '7', a: '3 加 4 等於 7。', t: '這是加法，交給加法工具最準確。' },
+  { q: '1.5 加上 2.25？', call: { name: 'add', arguments: { a: 1.5, b: 2.25 } }, result: '3.75', a: '1.5 加 2.25 等於 3.75。', t: '小數加法，用加法工具。' },
+  { q: '東京的天氣？', call: { name: 'get_weather', arguments: { city: '東京' } }, result: '東京：小雨，攝氏十八度', a: '東京現在下小雨，約十八度。', t: '查天氣，城市是東京。' },
+  { q: '10 加 20 等於？', call: { name: 'add', arguments: { a: 10, b: 20 } }, result: '30', a: '10 加 20 等於 30。', t: '加法，呼叫加法工具。' },
+];
+const SAMPLE_VLM = [
+  ['這張圖是什麼顏色？', '紅色方塊。', 3], ['圖裡有幾個形狀？', '有兩個形狀。', 5], ['這張圖的亮度如何？', '偏亮。', 7],
+  ['圖的主色是什麼？', '藍色。', 11], ['有看到圓形嗎？', '有一個圓形。', 13], ['這是什麼圖樣？', '條紋圖樣。', 17],
+];
+
+function msg(role, content) { return { role: role, content: content }; }
+function thinkTag(t) { return '<think>' + t + '</think>'; }
+function callTag(c) { return '<tool_call>' + JSON.stringify({ name: c.name, arguments: c.arguments }) + '</tool_call>'; }
+
+// 一筆資料（物件）。f：{ question, think, call（物件或 JSON 字串）, result, answer, image }。
+// 助理的訊息（思考、呼叫、最後回答）計損失；使用者問題、系統的工具清單、工具結果不計（沿用 llm_full_data 的遮罩）。
+function buildRecord(format, f) {
+  const q = String(f.question == null ? '' : f.question).trim(), a = String(f.answer == null ? '' : f.answer).trim();
+  if (!q) return { ok: false, error: '請填問題' };
+  if (!a) return { ok: false, error: '請填答案' };
+  const needThink = format === 'think_answer' || format === 'think_toolcall';
+  const needTool = format === 'toolcall' || format === 'think_toolcall';
+  if (needThink && !String(f.think == null ? '' : f.think).trim()) return { ok: false, error: '請填思考過程' };
+  let call = f.call;
+  if (needTool) {
+    if (typeof call === 'string') { try { call = JSON.parse(call); } catch (e) { return { ok: false, error: '工具呼叫不是正確的 JSON' }; } }
+    if (!call || typeof call.name !== 'string' || !call.arguments || typeof call.arguments !== 'object' || Array.isArray(call.arguments)) return { ok: false, error: '工具呼叫要有名稱（name）與參數物件（arguments）' };
+    if (f.result == null || String(f.result).trim() === '') return { ok: false, error: '請填工具結果' };
+  }
+  const thk = needThink ? thinkTag(String(f.think).trim()) : '';
+  let rec;
+  if (format === 'chat') rec = { messages: [msg('user', q), msg('assistant', a)] };
+  else if (format === 'think_answer') rec = { messages: [msg('user', q), msg('assistant', thk + a)] };
+  else if (format === 'toolcall' || format === 'think_toolcall') rec = { messages: [msg('system', TC().toolDefs(TC().TOOLS)), msg('user', q), msg('assistant', thk + callTag(call)), msg('tool', String(f.result)), msg('assistant', a)] };
+  else if (format === 'vlm') { const img = Number.isInteger(f.image) ? f.image : parseInt(f.image, 10); rec = { messages: [msg('user', q), msg('assistant', a)], image: Number.isInteger(img) ? img : 0 }; }
+  else return { ok: false, error: '未知的格式：' + format };
+  return { ok: true, record: rec };
+}
+
+// 內建範例：回傳 jsonl 用的物件陣列
+function sampleRecords(format) {
+  if (format === 'vlm') return SAMPLE_VLM.map((v) => buildRecord('vlm', { question: v[0], answer: v[1], image: v[2] }).record);
+  if (format === 'toolcall' || format === 'think_toolcall') return SAMPLE_TOOL.map((x) => buildRecord(format, { question: x.q, think: x.t, call: x.call, result: x.result, answer: x.a }).record);
+  if (format === 'think_answer') return SAMPLE_QA.map((x) => buildRecord(format, { question: x[0], think: x[2], answer: x[1] }).record);
+  return SAMPLE_QA.map((x) => buildRecord('chat', { question: x[0], answer: x[1] }).record);
+}
+function toJsonl(records) { return records.map((r) => JSON.stringify(r)).join('\n'); }
+
+// 逐行檢查：回傳 { count, errors:[{ line（第幾行，從 1 算）, message }] }。空行不算；每筆都要符合所選格式。
+function validateJsonl(text, format) {
+  const errors = []; let count = 0;
+  String(text == null ? '' : text).split(/\r?\n/).forEach((ln, i) => {
+    if (!ln.trim()) return;
+    const line = i + 1;
+    let o; try { o = JSON.parse(ln); } catch (e) { errors.push({ line: line, message: '不是正確的 JSON' }); return; }
+    const e = checkRecord(o, format); if (e) errors.push({ line: line, message: e }); else count++;
+  });
+  return { count: count, errors: errors };
+}
+function checkRecord(o, format) {
+  if (!o || !Array.isArray(o.messages) || !o.messages.length) return '要有 messages 陣列';
+  if (o.messages.some((m) => !m || typeof m.content !== 'string')) return '每則訊息都要有文字內容（content）';
+  const roles = o.messages.map((m) => m.role);
+  const asst = o.messages.filter((m) => m.role === 'assistant');
+  if (!roles.includes('user') || !asst.length) return '至少要有一則使用者與一則助理的訊息';
+  if (!asst.some((m) => m.content.trim())) return '助理的回答不能是空的';
+  if (format === 'vlm' && !Number.isInteger(o.image)) return '看圖說話每筆要有整數的 image（影像種子）';
+  if (format === 'think_answer' || format === 'think_toolcall') {
+    if (!parseThinkAnswer(asst[0].content)) return '助理的第一則要以思考標籤開頭並有結尾標籤';
+  }
+  if (format === 'toolcall' || format === 'think_toolcall') {
+    const withCall = asst.find((m) => /<tool_call>/.test(m.content));
+    if (!withCall) return '缺少工具呼叫（助理訊息裡要有呼叫標籤）';
+    const p = TC().parseCall(withCall.content);
+    if (!p.formatOk) return '工具呼叫格式不對：' + p.reason;
+    if (!roles.includes('tool')) return '缺少工具結果（角色 tool 的訊息）';
+    const last = asst[asst.length - 1];
+    if (last === withCall || !last.content.trim()) return '呼叫之後要有最後回答';
+  }
+  return null;
+}
+
+// 預覽：把一筆資料切成「文字、是否計損失」的段落（與 llm_full_data.segmentsOf 同一規則：只有助理的內容計損失），畫面用底線標出計損失的段
+function previewSegments(rec) {
+  const out = [];
+  (rec.messages || []).forEach((m) => {
+    const role = String(m.role || 'user');
+    out.push({ text: ({ user: '使用者', assistant: '助理', tool: '工具結果', system: '系統（工具清單）' }[role] || role) + '：', counted: false, label: true });
+    out.push({ text: String(m.content == null ? '' : m.content), counted: role === 'assistant' });
+  });
+  return out;
+}
+
+return { TREE, listNodes, findNode, plan, REASON_DEFAULTS, formatThinkAnswer, parseThinkAnswer, TOPICS, ABILITIES, METHODS, MOE_NOTE, MOE_CPU_NOTE, FORMAT_LABEL, FORMAT_FLOW, formatFor, planGuided, summaryLine, buildRecord, sampleRecords, toJsonl, validateJsonl, previewSegments };
 });
