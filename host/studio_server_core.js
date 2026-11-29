@@ -707,13 +707,17 @@
                                 const it = { t: t, xt: Array.from(DCo.qSample(x0, eps, abar[t])), eps: Array.from(eps) };
                                 // 訓練時以 15% 的機率丟掉條件（空條件），之後取樣才能做無分類器引導；沒有描述的圖一律空條件
                                 if (textCond) { const cap = caps[k % imgs.length]; const drop = rnd() < 0.15; it.tok = (!cap || drop) ? [] : DCo.encodeText(cap, MAXTOK); }
+                                if (body.schedule === 'cos') it.lr = lr * (0.02 + 0.98 * 0.5 * (1 + Math.cos(Math.PI * k / steps)));   // 餘弦學習率：後期降到 2%
                                 items.push(it);
                             }
                             if (textCond) {
                                 const uniq = []; caps.forEach((c) => { if (c && uniq.indexOf(c) < 0) uniq.push(c); });
                                 promptCaps = uniq.slice(0, 4); promptToks = promptCaps.map((c) => DCo.encodeText(c, MAXTOK)); sampleN = Math.max(1, Math.min(4, parseInt(body.sampleK, 10) || 2));
                             }
-                            spec = { cfg: cfg, lr: lr, opt: opt, items: items, init: DCo.ditInit(cfg, 7), steps: steps };
+                            const initW = DCo.ditInit(cfg, 7);
+                            // 初始縮放（只縮嵌入表與條件投影，其餘權重不動）
+                            if (body.initScale && typeof body.initScale === 'object') for (const kk of ['Emb', 'Wc']) if (initW[kk] && body.initScale[kk] != null) { const sc = Number(body.initScale[kk]); if (!Number.isFinite(sc) || sc <= 0 || sc > 100) throw new Error('initScale 必須是 0 到 100 的數字'); initW[kk] = initW[kk].map((v) => v * sc); }
+                            spec = { cfg: cfg, lr: lr, opt: opt, items: items, init: initW, steps: steps };
                         } catch (e) { return bad(400, String((e && e.message) || e)); }
                         const reset = () => { DF.records = []; DF.error = null; DF.samples = null; DF.trainImages = trainImages; DF.dataKind = dataKind; DF.textCond = textCond; DF.captions = captions; DF.promptCaptions = promptCaps; DF.cfg = spec.cfg; DF.P = null; DF.weights = null; DF.guidance = guidance; };
                         if (backend === 'cudaweb') {

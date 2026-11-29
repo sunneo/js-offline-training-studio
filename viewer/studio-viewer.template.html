@@ -780,6 +780,7 @@ function guidedEntryPanel(){
   function textOn(){return !!(S.caps&&S.caps.diffusion&&S.caps.diffusion.textCond)}
   function drawData(){
     if(S.mode==='folder'&&S.dimg&&S.dimg.images.length)return {kind:'images',images:S.dimg.images,texts:S.dimg.captions,n:S.dimg.images.length,withText:S.dimg.withText};
+    if(S.mode==='shape'){var sp=G.drawShapePairs();return {kind:'shapes',images:sp.map(function(x){return x.image}),texts:sp.map(function(x){return x.text}),n:sp.length,withText:sp.length}}
     var pr=G.drawSamplePairs();return {kind:'samples',images:pr.map(function(x){return x.image}),texts:pr.map(function(x){return x.text}),n:pr.length,withText:pr.length}}
   /* 小圖：C＝3 是彩色（像素的三個通道相鄰），C＝1 是灰階；值是 -0.5 到 0.5 */
   function imgCanvas(a,H,W,C,px,label){
@@ -789,7 +790,7 @@ function guidedEntryPanel(){
     c.setAttribute('role','img');c.setAttribute('aria-label',label||'小圖');return c}
   /* 一排小圖，每張下面可有一行描述 */
   function thumbs(list,px,label,C,caps){var row=h('div',{'class':'gd-thumbs'});list.forEach(function(a,i){
-    var c=imgCanvas(a,DH,DW,C,px,label+' 第 '+(i+1)+' 張'+(caps&&caps[i]?'：'+caps[i]:''));c.className='gd-sample';
+    var sz=Math.round(Math.sqrt(a.length/(C===3?3:1)));var c=imgCanvas(a,sz,sz,C,px,label+' 第 '+(i+1)+' 張'+(caps&&caps[i]?'：'+caps[i]:''));c.className='gd-sample';
     row.appendChild(caps?h('figure',{'class':'gd-fig'},[c,h('figcaption',{text:caps[i]||'（沒有文字）'})]):c)});return row}
   /* 讀圖片檔與文字：置中裁成正方形，縮成 8×8 彩色（-0.5 到 0.5）；同名 .txt 或 jsonl／csv 對照表給描述；最多 64 張 */
   async function decodeFiles(files){
@@ -816,22 +817,27 @@ function guidedEntryPanel(){
       var rb=h('input',{type:'radio',name:'gdBk','data-backend':b[0],disabled:!on,onchange:function(){S.dbk=b[0];draw()}});rb.checked=chk;
       cards.appendChild(h('label',{'class':'gd-card'+(chk?' sel':'')+(on?'':' off')},[h('span',{'class':'t'},[rb,b[1]]),h('span',{'class':'d',text:on?b[2]:'伺服器回報這個後端目前不能用'})]))});
     wrap.appendChild(cards);
-    var st=h('input',{type:'number',min:'1',max:'3000',id:'gdDSteps','aria-label':'訓練步數',style:'width:90px'});st.value=String(p.draw.steps);st.addEventListener('input',function(){S.dsteps=parseInt(st.value,10)||1200});
+    var st=h('input',{type:'number',min:'1',max:'12000',id:'gdDSteps','aria-label':'訓練步數',style:'width:90px'});st.value=String(p.draw.steps);st.addEventListener('input',function(){S.dsteps=parseInt(st.value,10)||1200});
     var kk=h('input',{type:'number',min:'1',max:'8',id:'gdDK','aria-label':'取樣張數',style:'width:70px'});kk.value=String(p.draw.sampleK);kk.addEventListener('input',function(){S.dk=parseInt(kk.value,10)||4});
-    wrap.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'訓練步數（1 到 3000）'}),st,h('span',{text:' 訓練後每種描述畫幾張（1 到 8）'}),kk]));
+    wrap.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'訓練步數（1 到 12000；形狀組建議 8000）'}),st,h('span',{text:' 訓練後每種描述畫幾張（1 到 8）'}),kk]));
     wrap.appendChild(h('div',{'class':'gd-note',text:'步數太少時，畫出來多半只是雜訊；內建圖文範例大約要一千步以上才看得出顏色跟著文字走。'}));
     wrap.appendChild(navRow(true));return wrap}
   function step3draw(){
-    if(S.mode!=='sample'&&S.mode!=='folder')S.mode='sample';
+    if(S.mode!=='sample'&&S.mode!=='shape'&&S.mode!=='folder')S.mode='sample';
     var wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'訓練用的圖（和描述）從哪裡來？'}));
     var tabs=h('div',{'class':'gd-steps',role:'group','aria-label':'資料來源'});
-    [['sample','用內建圖文範例'],['folder','選圖片資料夾']].forEach(function(m){
-      tabs.appendChild(h('button',{type:'button','class':'gd-card gd-mode'+(S.mode===m[0]?' sel':''),'aria-pressed':S.mode===m[0]?'true':'false','data-mode':m[0],onclick:function(){S.mode=m[0];draw()}},[h('span',{'class':'t',text:m[1]})]))});
+    [['sample','內建圖文範例（顏色）'],['shape','內建圖文範例（形狀）'],['folder','我的圖片資料夾']].forEach(function(m){
+      tabs.appendChild(h('button',{type:'button','class':'gd-card gd-mode'+(S.mode===m[0]?' sel':''),'aria-pressed':S.mode===m[0]?'true':'false','data-mode':m[0],onclick:function(){S.mode=m[0];if(m[0]==='shape'&&!S.shapeSteps){S.dsteps=8000;S.shapeSteps=true}draw()}},[h('span',{'class':'t',text:m[1]})]))});
     wrap.appendChild(tabs);
     if(S.mode==='sample'){
       var pr=G.drawSamplePairs();
       wrap.appendChild(h('div',{'class':'gd-note',id:'gdCount',text:'內建範例：'+pr.length+' 張純色小圖，每張配一句描述（'+pr.map(function(x){return x.text}).join('、')+'）。可以直接開始；訓練後輸入一句話就能依文字畫。'}));
       wrap.appendChild(thumbs(pr.map(function(x){return x.image}),64,'範例圖',3,pr.map(function(x){return x.text})));
+    }else if(S.mode==='shape'){
+      var sp2=G.drawShapePairs();
+      wrap.appendChild(h('div',{'class':'gd-note',id:'gdCount',text:'內建形狀範例：'+sp2.length+' 張 16×16 彩色小圖（3 種形狀：圓形、方形、三角形；6 種顏色；位置：左邊、中間、右邊），每張配一句描述，例如「紅色圓形在左邊」。'}));
+      wrap.appendChild(h('div',{'class':'gd-note',id:'gdLimit',text:'能力邊界（這台實測，見報告）：形狀組只用來看模型能學到什麼。訓練過的組合能畫出顏色與大致形狀，但沒有訓練過的組合（例如沒看過的顏色加形狀），目前畫不出照描述組合的圖；建議步數 8000。'}));
+      wrap.appendChild(thumbs(sp2.slice(0,12).map(function(x){return x.image}),64,'形狀範例',3,sp2.slice(0,12).map(function(x){return x.text})));
     }else{
       var msg=h('div',{'class':'gd-note',id:'gdCount',role:'status'});
       var pick=async function(inp){var fs=inp.files;if(!fs||!fs.length)return;msg.textContent='讀取中…';var r=await decodeFiles(fs);S.dimg=r;draw()};
@@ -848,7 +854,7 @@ function guidedEntryPanel(){
       }else msg.textContent='還沒有選圖片。';
       wrap.appendChild(msg);
     }
-    var ok=S.mode==='sample'||!!(S.dimg&&S.dimg.images.length);
+    var ok=S.mode==='sample'||S.mode==='shape'||!!(S.dimg&&S.dimg.images.length);
     wrap.appendChild(navRow(ok));return wrap}
   function drawStatusText(s){
     if(!s||s.ok===false)return (s&&s.error)||'讀取失敗';
@@ -857,7 +863,7 @@ function guidedEntryPanel(){
   function step4draw(){
     var p=plan(),wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'確認後開始'}));
     var dd=drawData(),useText=p.draw.textCond&&dd.withText>0;
-    wrap.appendChild(h('div',{'class':'card',id:'gdSummary',text:G.summaryLine(p,{gpu:S.gpu})+'；圖 '+dd.n+' 張（'+(dd.kind==='images'?'你選的圖片':'內建圖文範例')+'），其中有文字 '+dd.withText+' 張；'+(useText?'依文字畫':'不依文字畫')+'，訓練後畫 '+p.draw.sampleK+' 張'}));
+    wrap.appendChild(h('div',{'class':'card',id:'gdSummary',text:G.summaryLine(p,{gpu:S.gpu})+'；圖 '+dd.n+' 張（'+(dd.kind==='images'?'你選的圖片':dd.kind==='shapes'?'內建圖文範例（形狀）':'內建圖文範例（顏色）')+'），其中有文字 '+dd.withText+' 張；'+(useText?'依文字畫':'不依文字畫')+'，訓練後畫 '+p.draw.sampleK+' 張'}));
     wrap.appendChild(h('div',{'class':'gd-note',text:'預計時間：依這台實測，沒有事先量過所以不寫數字；訓練後會顯示這次實際用了多久。'}));
     p.notes.forEach(function(n){wrap.appendChild(h('div',{'class':'gd-note',text:n}))});
     if(!useText)wrap.appendChild(h('div',{'class':'warn',text:'這次沒有文字可以教（資料沒有描述或伺服器不支援），所以只能畫不依文字的圖；訓練後輸入的文字會被忽略。'}));
@@ -899,7 +905,9 @@ function guidedEntryPanel(){
     async function start(){
       var dd2=drawData(),tok=++S.pollTok,t0=Date.now();startBtn.disabled=true;msg.textContent='送出中…';S.lastDraw=null;
       var nmv=S.name.trim()||('guided_draw_'+Date.now().toString(36));
-      var body={name:nmv,backend:p.backend,steps:p.draw.steps,sampleK:p.draw.sampleK,guidance:S.guide,images:dd2.images};
+      var body={name:nmv,backend:p.backend,steps:(dd2.kind==='shapes'?(S.dsteps||8000):p.draw.steps),sampleK:p.draw.sampleK,guidance:S.guide,images:dd2.images};
+      // 形狀組：16×16、小模型（每區塊加條件、餘弦學習率、嵌入與條件投影初始縮放）——照 scripts/eval 的凍結設定
+      if(dd2.kind==='shapes'){body.size=16;body.model={d:32,F:64,heads:2,L:2,patch:1,cEvery:true};body.schedule='cos';body.initScale={Emb:10,Wc:5}}
       if(p.draw.textCond&&dd2.withText>0)body.texts=dd2.texts;
       var r=await api('POST','/api/diffusion/start',body);
       if(r.ok===false){msg.textContent=r.error||'開始失敗';startBtn.disabled=false;return}
