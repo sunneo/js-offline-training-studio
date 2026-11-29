@@ -40,12 +40,14 @@ function segmentsOf(obj) {
 // skipped＝無法解析、沒有 messages／text、或沒有可計入的內容（messages 沒有助理回覆、text 為空）的行數。
 function rowsFromJsonl(jsonlText, T, V) {
   if (V < 258) throw new Error('llm_full：cfg.V 至少要 258（256 個位元組＋BOS／EOS）');
-  const rows = [], masks = []; let skipped = 0, lines = 0;
+  const rows = [], masks = [], images = []; let skipped = 0, lines = 0;
   String(jsonlText || '').split(/\r?\n/).forEach((ln) => {
     if (!ln.trim()) return;
     lines++;
     let obj = null; try { obj = JSON.parse(ln); } catch (e) { obj = null; }
     const segs = segmentsOf(obj);
+    // VLM（B3）：一行可帶 "image": 整數種子（合成影像）；同一行的所有窗口共用這張影像。沒有 image 欄位 → null。
+    const imgSeed = obj && Number.isInteger(obj.image) ? obj.image : null;
     if (!segs) { skipped++; return; }
     // 逐位元組展開：ids（含 BOS、EOS）與 cm（該位置作為目標時是否計入；BOS 不是目標，EOS 恆計入）
     const ids = [BOS], cm = [0];
@@ -60,10 +62,10 @@ function rowsFromJsonl(jsonlText, T, V) {
       // 補位（EOS）位置維持計入（1），與舊行為相同；損失遮罩只決定真正的內容位置（提示＝0）
       for (let t = 0; t < T; t++) { const k = i + 1 + t; mk.push(k < ids.length ? cm[k] : 1); }
       if (!mk.some((x) => x === 1)) continue;
-      rows.push(w); masks.push(mk);
+      rows.push(w); masks.push(mk); images.push(imgSeed);
     }
   });
-  return { rows, masks, skipped, lines };
+  return { rows, masks, images, skipped, lines };
 }
 
 // 預先打包好的窗口（P2：預訓練讀取器產生）→ 檢查後原樣回傳。每列必須是長 T+1 的整數陣列，值在 [0, V)。

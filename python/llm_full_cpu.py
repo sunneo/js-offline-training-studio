@@ -179,6 +179,9 @@ def load_ckpt(in_dir, model, opt, names):
 
 
 def run(job):
+    if job.get("vision"):   # B3：VLM 路由（最小視覺編碼器＋LM 前置嵌入；見 vlm_route_cpu.py）
+        import vlm_route_cpu
+        return vlm_route_cpu.run_vlm(job, decode_tensors, emit)
     cfg = job["cfg"]
     dtype = torch.float64 if job.get("dtype") == "float64" else torch.float32
     T = cfg["T"]

@@ -482,7 +482,16 @@ async function fullParamStepDevice(o) {
       continue;
     }
     // 損失遮罩：dl（已含 1/分母）逐列乘 0／1，被遮的列梯度為 0；分母＝計入位置數（沒有遮罩時就是 T，與舊行為相同）
-    const mk = N ? { w: Array.from({ length: T }, (_, p) => (p >= N - 1 ? 1 : 0)), cnt: Tt + 1 } : lossMaskFor(lossMasks, k, T);
+    // 前置時的損失權重：有遮罩（長 Tt，第 t 個值對應 tokens[t+1]）→ 第 N−1 列（預測 tokens[0]）與前置列恆為 0，第 N+t 列＝遮罩[t]；
+    // 沒有遮罩 → 與舊行為相同（前置最後一列起全部計入，cnt＝Tt+1）。
+    let mk;
+    if (N && lossMasks && lossMasks[k]) {
+      const m = lossMasks[k];
+      if (m.length !== Tt) throw new Error('lossMasks[' + k + '] 長度 ' + m.length + ' 與文字目標數 ' + Tt + ' 不符（前置時遮罩只對文字位置）');
+      const w = new Float32Array(T); let cnt = 0;
+      for (let t = 0; t < Tt; t++) { if (m[t] !== 0 && m[t] !== 1) throw new Error('lossMasks[' + k + '][' + t + '] 只能是 0 或 1'); w[N + t] = m[t]; cnt += m[t]; }
+      mk = { w, cnt };
+    } else mk = N ? { w: Array.from({ length: T }, (_, p) => (p >= N - 1 ? 1 : 0)), cnt: Tt + 1 } : lossMaskFor(lossMasks, k, T);
     const ce = B.crossEntropy(logits, B.uploadU32(Uint32Array.from(tgt)), T, V, mk ? (mk.cnt > 0 ? 1 / mk.cnt : 0) : 1 / T);
     // dlOverride（後訓練用）：外部給的逐序列 dlogits（T×V，呼叫端已乘 K，使 1/K 平均後等於總和梯度），取代交叉熵的 dl
     let dl;
