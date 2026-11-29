@@ -33,6 +33,7 @@ button.pri{background:var(--ac);border-color:var(--ac);color:#fff}button.dng{col
 #more button{border:0;border-radius:5px;text-align:left;padding:7px 12px;font-size:13px;background:transparent}#more button:hover,#more button:focus-visible{background:var(--hl);outline:none}
 .gd-hint{color:var(--wn);font-size:12px;margin:8px auto}
 .gd-thumbs{display:flex;flex-wrap:wrap;gap:2px;margin:4px 0}
+.gd-fig{margin:0;text-align:center;font-size:12px}.gd-fig figcaption{max-width:96px;overflow:hidden;text-overflow:ellipsis}.gd-grp{margin:6px 0}
 .gd-steps{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
 .gd-st{display:flex;align-items:center;gap:6px;padding:3px 12px;border:1px solid var(--bd);border-radius:14px;color:var(--mut);font-size:12px}.gd-st b{font-size:12px}
 .gd-st.act{border-color:var(--ac);color:var(--fg);background:var(--hl)}.gd-st.done{color:var(--ok)}.gd-st.skip{opacity:.6;border-style:dashed}
@@ -736,7 +737,7 @@ function guidedEntryPanel(){
   var box=h('div',{'class':'gd'});box.appendChild(h('div',{'class':'grp',text:'引導入口'}));
   var G=window.FaGuidedEntry;
   if(!G||!G.planGuided){box.appendChild(h('div',{'class':'warn',text:'引導核心未載入（建置缺少 core/guided_entry.js）'}));return box}
-  var S={dbk:null,dsteps:60,dk:4,dimg:null,caps:null,step:1,topic:null,ab:{},moe:false,method:'sft',mode:'sample',text:'',dataFmt:null,gpu:null,name:'',steps:null,form:{},run:null,pollTok:0};
+  var S={dbk:null,dsteps:1200,dk:4,guide:3,seed:7,prompt:'',lastDraw:null,dimg:null,caps:null,step:1,topic:null,ab:{},moe:false,method:'sft',mode:'sample',text:'',dataFmt:null,gpu:null,name:'',steps:null,form:{},run:null,pollTok:0};
   var body=h('div',{});box.appendChild(body);
   try{if(navigator.gpu){navigator.gpu.requestAdapter().then(function(a){S.gpu=!!a;if(S.step===4)draw()},function(){S.gpu=null})}else S.gpu=false}catch(e){S.gpu=null}
   api('GET','/api/llmfull/capabilities').then(function(r){if(r&&r.ok!==false&&r.moe){S.caps=r;if(S.step!==3)draw()}},function(){});
@@ -774,61 +775,76 @@ function guidedEntryPanel(){
     if(onNext!==null)r.appendChild(h('button',{type:'button','class':'pri',id:'gdNext',text:nextText||'下一步',disabled:!canNext,onclick:onNext||next}));
     return r}
 
-  /* ===== 畫圖（擴散，最小版）：後端與步數 → 資料（內建小範例／圖片資料夾）→ 開始，顯示損失與取樣結果圖 ===== */
+  /* ===== 畫圖（擴散，最小版，可依文字）：後端與步數 → 資料（內建圖文範例／圖片資料夾，圖可配文字）→ 開始 → 損失、取樣圖；訓練後輸入一句話再畫 ===== */
   var DH=8,DW=8;
+  function textOn(){return !!(S.caps&&S.caps.diffusion&&S.caps.diffusion.textCond)}
   function drawData(){
-    if(S.mode==='folder'&&S.dimg&&S.dimg.images.length)return {kind:'images',images:S.dimg.images,n:S.dimg.images.length};
-    return {kind:'seeds',seeds:G.drawSampleSeeds(),n:G.drawSampleSeeds().length}}
-  function grayCanvas(a,H,W,px,label){
+    if(S.mode==='folder'&&S.dimg&&S.dimg.images.length)return {kind:'images',images:S.dimg.images,texts:S.dimg.captions,n:S.dimg.images.length,withText:S.dimg.withText};
+    var pr=G.drawSamplePairs();return {kind:'samples',images:pr.map(function(x){return x.image}),texts:pr.map(function(x){return x.text}),n:pr.length,withText:pr.length}}
+  /* 小圖：C＝3 是彩色（像素的三個通道相鄰），C＝1 是灰階；值是 -0.5 到 0.5 */
+  function imgCanvas(a,H,W,C,px,label){
     var c=document.createElement('canvas');c.width=W;c.height=H;var x=c.getContext('2d'),im=x.createImageData(W,H);
-    for(var i=0;i<H*W;i++){var v=Math.max(0,Math.min(255,Math.round((Number(a[i])+0.5)*255)));im.data[4*i]=v;im.data[4*i+1]=v;im.data[4*i+2]=v;im.data[4*i+3]=255}
+    for(var i=0;i<H*W;i++){for(var k=0;k<3;k++){var src=C===3?a[i*3+k]:a[i];im.data[4*i+k]=Math.max(0,Math.min(255,Math.round((Number(src)+0.5)*255)))}im.data[4*i+3]=255}
     x.putImageData(im,0,0);c.style.cssText='width:'+px+'px;height:'+px+'px;image-rendering:pixelated;border:1px solid var(--bd);border-radius:4px;margin:2px';
-    c.setAttribute('role','img');c.setAttribute('aria-label',label||'灰階小圖');return c}
-  function thumbs(list,px,label){var row=h('div',{'class':'gd-thumbs'});list.forEach(function(a,i){var c=grayCanvas(a,DH,DW,px,label+' 第 '+(i+1)+' 張');c.className='gd-sample';row.appendChild(c)});return row}
-  /* 讀圖片檔：置中裁成正方形，縮成 8×8，轉灰階（-0.5 到 0.5）；最多 64 張 */
+    c.setAttribute('role','img');c.setAttribute('aria-label',label||'小圖');return c}
+  /* 一排小圖，每張下面可有一行描述 */
+  function thumbs(list,px,label,C,caps){var row=h('div',{'class':'gd-thumbs'});list.forEach(function(a,i){
+    var c=imgCanvas(a,DH,DW,C,px,label+' 第 '+(i+1)+' 張'+(caps&&caps[i]?'：'+caps[i]:''));c.className='gd-sample';
+    row.appendChild(caps?h('figure',{'class':'gd-fig'},[c,h('figcaption',{text:caps[i]||'（沒有文字）'})]):c)});return row}
+  /* 讀圖片檔與文字：置中裁成正方形，縮成 8×8 彩色（-0.5 到 0.5）；同名 .txt 或 jsonl／csv 對照表給描述；最多 64 張 */
   async function decodeFiles(files){
-    var all=Array.prototype.slice.call(files),list=all.filter(function(f){return /^image\//.test(f.type)||/\.(png|jpe?g|bmp|gif|webp)$/i.test(f.name)}),out=[],errs=[];
-    for(var i=0;i<list.length&&out.length<64;i++){var f=list[i];
-      try{var bm=await createImageBitmap(f),s=Math.min(bm.width,bm.height),c=document.createElement('canvas');c.width=DW;c.height=DH;var x=c.getContext('2d');x.drawImage(bm,(bm.width-s)/2,(bm.height-s)/2,s,s,0,0,DW,DH);
-        var d=x.getImageData(0,0,DW,DH).data,a=[];for(var k=0;k<DW*DH;k++)a.push(Math.round(((0.299*d[4*k]+0.587*d[4*k+1]+0.114*d[4*k+2])/255-0.5)*10000)/10000);out.push(a)}
-      catch(e){errs.push(f.name+'：讀不出圖片')}}
-    return {images:out,errors:errs,notImage:all.length-list.length,overflow:Math.max(0,list.length-64)}}
+    var all=Array.prototype.slice.call(files),isImg=function(f){return /^image\//.test(f.type)||/\.(png|jpe?g|bmp|gif|webp)$/i.test(f.name)};
+    var imgsF=all.filter(isImg),txts={},tableErrs=[],table={},others=0;
+    for(var i=0;i<all.length;i++){var f=all[i];if(isImg(f))continue;var nm=f.name;
+      try{if(/\.txt$/i.test(nm)){txts[nm.replace(/\.[^.]*$/,'')]=await f.text()}
+        else if(/\.(jsonl|csv)$/i.test(nm)){var pt=G.parseCaptionTable(await f.text(),nm);Object.keys(pt.map).forEach(function(k){table[k]=pt.map[k]});pt.errors.forEach(function(e){tableErrs.push(nm+' 第 '+e.line+' 行：'+e.message)})}
+        else others++}catch(e){tableErrs.push(nm+'：讀不出文字')}}
+    var out=[],names=[],errs=[];
+    for(var j=0;j<imgsF.length&&out.length<64;j++){var g=imgsF[j];
+      try{var bm=await createImageBitmap(g),s=Math.min(bm.width,bm.height),c=document.createElement('canvas');c.width=DW;c.height=DH;var x=c.getContext('2d');x.drawImage(bm,(bm.width-s)/2,(bm.height-s)/2,s,s,0,0,DW,DH);
+        var d=x.getImageData(0,0,DW,DH).data,a=[];for(var k=0;k<DW*DH;k++){for(var ch=0;ch<3;ch++)a.push(Math.round((d[4*k+ch]/255-0.5)*10000)/10000)}out.push(a);names.push(g.name)}
+      catch(e){errs.push(g.name+'：讀不出圖片')}}
+    var pc=G.pairCaptions(names,txts,table);
+    return {images:out,names:names,captions:pc.captions,withText:pc.withText,without:pc.without,errors:errs,tableErrors:tableErrs,others:others,overflow:Math.max(0,imgsF.length-64)}}
   function step2draw(){
     var p=plan(),wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'怎麼訓練？'}));
     wrap.appendChild(h('div',{'class':'gd-note',text:p.notes[0]}));
+    if(!p.draw.textCond)wrap.appendChild(h('div',{'class':'warn',text:'這個伺服器沒有回報文字條件的能力，所以這次只能畫不依文字的圖。'}));
     var cards=h('div',{'class':'gd-cards',role:'radiogroup','aria-label':'運算後端'});
     [['cudaweb','顯示卡（cudaweb）','用這台的顯示卡算，比較快'],['cpu-py','處理器（cpu-py）','用 Python 與處理器算，不需要顯示卡']].forEach(function(b){
       var on=p.backends.indexOf(b[0])>=0,chk=p.backend===b[0];
       var rb=h('input',{type:'radio',name:'gdBk','data-backend':b[0],disabled:!on,onchange:function(){S.dbk=b[0];draw()}});rb.checked=chk;
       cards.appendChild(h('label',{'class':'gd-card'+(chk?' sel':'')+(on?'':' off')},[h('span',{'class':'t'},[rb,b[1]]),h('span',{'class':'d',text:on?b[2]:'伺服器回報這個後端目前不能用'})]))});
     wrap.appendChild(cards);
-    var st=h('input',{type:'number',min:'1',max:'300',id:'gdDSteps','aria-label':'訓練步數',style:'width:90px'});st.value=String(p.draw.steps);st.addEventListener('input',function(){S.dsteps=parseInt(st.value,10)||60});
+    var st=h('input',{type:'number',min:'1',max:'3000',id:'gdDSteps','aria-label':'訓練步數',style:'width:90px'});st.value=String(p.draw.steps);st.addEventListener('input',function(){S.dsteps=parseInt(st.value,10)||1200});
     var kk=h('input',{type:'number',min:'1',max:'8',id:'gdDK','aria-label':'取樣張數',style:'width:70px'});kk.value=String(p.draw.sampleK);kk.addEventListener('input',function(){S.dk=parseInt(kk.value,10)||4});
-    wrap.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'訓練步數（1 到 300）'}),st,h('span',{text:' 訓練後畫幾張（1 到 8）'}),kk]));
-    wrap.appendChild(h('div',{'class':'gd-note',text:'步數太少（例如不到二十步）時，畫出來多半只是雜訊；這個最小版的模型很小，步數多一點才看得出圖樣。'}));
+    wrap.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'訓練步數（1 到 3000）'}),st,h('span',{text:' 訓練後每種描述畫幾張（1 到 8）'}),kk]));
+    wrap.appendChild(h('div',{'class':'gd-note',text:'步數太少時，畫出來多半只是雜訊；內建圖文範例大約要一千步以上才看得出顏色跟著文字走。'}));
     wrap.appendChild(navRow(true));return wrap}
   function step3draw(){
     if(S.mode!=='sample'&&S.mode!=='folder')S.mode='sample';
-    var wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'訓練用的圖從哪裡來？'}));
+    var wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'訓練用的圖（和描述）從哪裡來？'}));
     var tabs=h('div',{'class':'gd-steps',role:'group','aria-label':'資料來源'});
-    [['sample','用內建小範例'],['folder','選圖片資料夾']].forEach(function(m){
+    [['sample','用內建圖文範例'],['folder','選圖片資料夾']].forEach(function(m){
       tabs.appendChild(h('button',{type:'button','class':'gd-card gd-mode'+(S.mode===m[0]?' sel':''),'aria-pressed':S.mode===m[0]?'true':'false','data-mode':m[0],onclick:function(){S.mode=m[0];draw()}},[h('span',{'class':'t',text:m[1]})]))});
     wrap.appendChild(tabs);
     if(S.mode==='sample'){
-      var seeds=G.drawSampleSeeds();
-      wrap.appendChild(h('div',{'class':'gd-note',id:'gdCount',text:'內建範例：'+seeds.length+' 張由種子決定的合成灰階圖樣（'+DH+'×'+DW+'），可以直接開始。'}));
-      wrap.appendChild(thumbs(seeds.map(function(sd){return G.synthGray(sd,DH,DW)}),64,'範例圖'));
+      var pr=G.drawSamplePairs();
+      wrap.appendChild(h('div',{'class':'gd-note',id:'gdCount',text:'內建範例：'+pr.length+' 張純色小圖，每張配一句描述（'+pr.map(function(x){return x.text}).join('、')+'）。可以直接開始；訓練後輸入一句話就能依文字畫。'}));
+      wrap.appendChild(thumbs(pr.map(function(x){return x.image}),64,'範例圖',3,pr.map(function(x){return x.text})));
     }else{
       var msg=h('div',{'class':'gd-note',id:'gdCount',role:'status'});
       var pick=async function(inp){var fs=inp.files;if(!fs||!fs.length)return;msg.textContent='讀取中…';var r=await decodeFiles(fs);S.dimg=r;draw()};
-      var f1=h('input',{type:'file',multiple:true,accept:'image/*',id:'gdFiles','aria-label':'選圖片檔',onchange:function(){pick(f1)}});
+      var f1=h('input',{type:'file',multiple:true,accept:'image/*,.txt,.jsonl,.csv',id:'gdFiles','aria-label':'選圖片檔與文字檔',onchange:function(){pick(f1)}});
       var f2=h('input',{type:'file',multiple:true,id:'gdDir','aria-label':'選整個資料夾',onchange:function(){pick(f2)}});f2.setAttribute('webkitdirectory','');
-      wrap.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'選圖片檔（可複選）：'}),f1]));
+      wrap.appendChild(h('div',{'class':'gd-note',text:'每張圖的描述有兩種放法：同名文字檔（例如 cat.png 配 cat.txt），或一個對照檔（jsonl 每行 {"file":"cat.png","text":"一隻貓"}，csv 每行「cat.png,一隻貓」）。沒有描述的圖也能用，只是不教它文字。'}));
+      wrap.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'選圖片檔（可複選，可連同文字檔一起選）：'}),f1]));
       wrap.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'或選整個資料夾：'}),f2]));
       var r=S.dimg;
-      if(r){msg.textContent='已讀入 '+r.images.length+' 張（置中裁成正方形，縮成 '+DH+'×'+DW+' 灰階；最多用 64 張）'+(r.overflow?'；多出 '+r.overflow+' 張沒有用':'')+(r.notImage?'；有 '+r.notImage+' 個不是圖片檔，已略過':'');
-        if(r.images.length)wrap.appendChild(thumbs(r.images.slice(0,16),64,'讀入的圖'));
-        if(r.errors.length){var er=h('div',{'class':'gd-err',role:'alert'});r.errors.slice(0,8).forEach(function(t){er.appendChild(h('div',{text:t}))});wrap.appendChild(er)}
+      if(r){msg.textContent='已讀入 '+r.images.length+' 張圖（置中裁成正方形，縮成 '+DH+'×'+DW+' 彩色；最多用 64 張）；有文字 '+r.withText+' 張、沒有文字 '+r.without+' 張'+(r.overflow?'；多出 '+r.overflow+' 張沒有用':'')+(r.others?'；有 '+r.others+' 個檔案不是圖片也不是文字，已略過':'');
+        if(r.images.length)wrap.appendChild(thumbs(r.images.slice(0,16),64,'讀入的圖',3,r.captions.slice(0,16)));
+        if(r.images.length&&!r.withText)wrap.appendChild(h('div',{'class':'warn',id:'gdNoText',text:'沒有找到任何描述（同名文字檔或對照檔），這次會退回「不依文字」的訓練：只能畫出像這些圖的圖樣，輸入的文字不會有作用。'}));
+        var all=r.errors.concat(r.tableErrors);if(all.length){var er=h('div',{'class':'gd-err',role:'alert'});all.slice(0,8).forEach(function(t){er.appendChild(h('div',{text:t}))});wrap.appendChild(er)}
       }else msg.textContent='還沒有選圖片。';
       wrap.appendChild(msg);
     }
@@ -836,36 +852,58 @@ function guidedEntryPanel(){
     wrap.appendChild(navRow(ok));return wrap}
   function drawStatusText(s){
     if(!s||s.ok===false)return (s&&s.error)||'讀取失敗';
-    var rs=s.records||[],pick=rs.length<=3?rs:[rs[0],rs[1],rs[rs.length-1]];
-    return '狀態：'+(s.state||'未知')+'；已記錄 '+rs.length+' 步'+(rs.length?'；'+pick.map(function(r,i){return (i===2&&rs.length>3?'…，':'')+'第 '+r.step+' 步損失 '+Number(r.loss).toFixed(4)}).join('，'):'')+(s.error?'；錯誤：'+s.error:'')}
+    var rs=s.records||[],cnt=s.count||rs.length,pick=rs.length<=3?rs:[rs[0],rs[1],rs[rs.length-1]];
+    return '狀態：'+(s.state||'未知')+'；已記錄 '+cnt+' 步'+(rs.length?'；'+pick.map(function(r,i){return (i===2&&rs.length>3?'…，':'')+'第 '+r.step+' 步損失 '+Number(r.loss).toFixed(4)}).join('，'):'')+(s.error?'；錯誤：'+s.error:'')}
   function step4draw(){
     var p=plan(),wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'確認後開始'}));
-    var dd=drawData();
-    wrap.appendChild(h('div',{'class':'card',id:'gdSummary',text:G.summaryLine(p,{gpu:S.gpu})+'；圖 '+dd.n+' 張（'+(dd.kind==='images'?'你選的圖片':'內建範例')+'），訓練後畫 '+p.draw.sampleK+' 張'}));
+    var dd=drawData(),useText=p.draw.textCond&&dd.withText>0;
+    wrap.appendChild(h('div',{'class':'card',id:'gdSummary',text:G.summaryLine(p,{gpu:S.gpu})+'；圖 '+dd.n+' 張（'+(dd.kind==='images'?'你選的圖片':'內建圖文範例')+'），其中有文字 '+dd.withText+' 張；'+(useText?'依文字畫':'不依文字畫')+'，訓練後畫 '+p.draw.sampleK+' 張'}));
     wrap.appendChild(h('div',{'class':'gd-note',text:'預計時間：依這台實測，沒有事先量過所以不寫數字；訓練後會顯示這次實際用了多久。'}));
     p.notes.forEach(function(n){wrap.appendChild(h('div',{'class':'gd-note',text:n}))});
+    if(!useText)wrap.appendChild(h('div',{'class':'warn',text:'這次沒有文字可以教（資料沒有描述或伺服器不支援），所以只能畫不依文字的圖；訓練後輸入的文字會被忽略。'}));
     var nm=h('input',{type:'text',placeholder:'模型名稱（不填會自動取名）','aria-label':'模型名稱',style:'width:220px'});nm.value=S.name;nm.addEventListener('input',function(){S.name=nm.value});
     wrap.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'名稱 '}),nm]));
     var startBtn=h('button',{type:'button','class':'pri',id:'gdStart',text:'開始訓練',onclick:start});
     wrap.appendChild(h('div',{'class':'gd-nav'},[h('button',{type:'button',text:'上一步',onclick:prev}),startBtn]));
-    var msg=h('div',{id:'gdMsg','class':'gd-note'}),stat=h('div',{id:'gdStatus','class':'gd-status',role:'status','aria-live':'polite'}),curve=h('div',{}),smp=h('div',{id:'gdSamples'});
-    wrap.appendChild(msg);wrap.appendChild(stat);wrap.appendChild(curve);wrap.appendChild(smp);
+    var msg=h('div',{id:'gdMsg','class':'gd-note'}),stat=h('div',{id:'gdStatus','class':'gd-status',role:'status','aria-live':'polite'}),curve=h('div',{}),smp=h('div',{id:'gdSamples'}),prm=h('div',{id:'gdPromptBox'});
+    wrap.appendChild(msg);wrap.appendChild(stat);wrap.appendChild(curve);wrap.appendChild(smp);wrap.appendChild(prm);
+    function promptUI(s){
+      prm.textContent='';if(!(s&&s.sampleReady))return;
+      var tc=!!s.textCond;
+      prm.appendChild(h('div',{'class':'gd-q',text:tc?'輸入一句話，畫出圖':'再畫幾張（這次資料沒有文字，所以不依文字）'}));
+      var tin=h('input',{type:'text',id:'gdPrompt','aria-label':'輸入一句話',placeholder:tc?'例如：'+(dd.texts.filter(function(x){return x})[0]||'紅色'):'（文字會被忽略）',style:'width:100%;max-width:420px'});tin.value=S.prompt||'';tin.addEventListener('input',function(){S.prompt=tin.value});
+      var gv=h('span',{id:'gdGuideVal',text:String(S.guide)});
+      var gin=h('input',{type:'range',id:'gdGuide',min:'0',max:'10',step:'0.5','aria-label':'引導係數',style:'width:200px'});gin.value=String(S.guide);gin.addEventListener('input',function(){S.guide=Number(gin.value);gv.textContent=String(S.guide)});
+      var sd=h('input',{type:'number',id:'gdSeed',min:'0','aria-label':'雜訊種子',style:'width:80px'});sd.value=String(S.seed);sd.addEventListener('input',function(){S.seed=parseInt(sd.value,10)||0});
+      var out=h('div',{id:'gdPromptOut'}),note=h('div',{'class':'gd-note',id:'gdPromptNote',role:'status'});
+      var btn=h('button',{type:'button','class':'pri',id:'gdDraw',text:'畫圖',onclick:async function(){
+        btn.disabled=true;note.textContent='畫圖中…';var t0=Date.now();
+        var r=await api('POST','/api/diffusion/sample',{text:S.prompt||'',guidance:S.guide,n:4,seed:S.seed});btn.disabled=false;
+        if(r.ok===false){note.textContent=r.error||'畫圖失敗';return}
+        out.textContent='';note.textContent=(r.textUsed?'依文字「'+r.text+'」畫的，引導係數 '+r.guidance:'沒有用文字畫（'+(r.text?'這次訓練的資料沒有文字，文字被忽略':'沒有輸入文字')+'）')+'；用時 '+((Date.now()-t0)/1000).toFixed(1)+' 秒（這台）';
+        out.appendChild(thumbs(r.images,96,'畫出的圖',r.C||1));S.lastDraw=r}});
+      prm.appendChild(h('div',{'class':'gd-line'},[tin]));
+      prm.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'引導係數（越大越照文字，0 到 10）'}),gin,gv,h('span',{text:' 雜訊種子'}),sd]));
+      prm.appendChild(h('div',{'class':'gd-nav'},[btn]));prm.appendChild(note);prm.appendChild(out);
+      if(S.lastDraw){out.appendChild(thumbs(S.lastDraw.images,96,'畫出的圖',S.lastDraw.C||1))}}
     function show(s,wall){stat.textContent=drawStatusText(s);curve.textContent='';var rs=(s&&s.records)||[];
       var sv=lossCurve(rs);if(sv){curve.appendChild(h('div',{'class':'gd-note',text:'損失曲線（越低越好）'}));curve.appendChild(sv)}
       if(wall!=null)curve.appendChild(h('div',{'class':'gd-note',text:'這次實際用時（這台）：'+(wall/1000).toFixed(1)+' 秒'}));
       smp.textContent='';
-      if(s&&s.trainImages&&s.trainImages.length){smp.appendChild(h('div',{'class':'gd-note',text:'訓練圖（對照，最多 4 張）'}));smp.appendChild(thumbs(s.trainImages,96,'訓練圖'))}
-      if(s&&s.samples&&s.samples.images&&s.samples.images.length){
-        smp.appendChild(h('div',{'class':'gd-note',id:'gdSampleNote',text:'取樣結果：用訓練後的權重，從雜訊出發，DDIM 去雜訊 '+(s.samples.ddimSteps||10)+' 步，畫了 '+s.samples.images.length+' 張'+(s.samples.finite===false?'（有數值不是有限的，圖不可信）':'')}));
-        smp.appendChild(thumbs(s.samples.images,96,'取樣圖'))}}
+      if(s&&s.trainImages&&s.trainImages.length&&!(s.captions&&s.captions.length)){smp.appendChild(h('div',{'class':'gd-note',text:'訓練圖（對照，最多 4 張）'}));smp.appendChild(thumbs(s.trainImages,96,'訓練圖',1))}
+      if(s&&s.samples&&s.samples.groups&&s.samples.groups.length){var C=s.samples.C||1;
+        smp.appendChild(h('div',{'class':'gd-note',id:'gdSampleNote',text:'取樣結果：用訓練後的權重，從雜訊出發，DDIM 去雜訊 '+(s.samples.ddimSteps||10)+' 步'+(s.textCond&&s.samples.guidance!=null?'，引導係數 '+s.samples.guidance:'')+(s.samples.finite===false?'（有數值不是有限的，圖不可信）':'')}));
+        s.samples.groups.forEach(function(g){var box=h('div',{'class':'gd-grp'});if(g.caption)box.appendChild(h('div',{'class':'gd-note',text:'描述「'+g.caption+'」畫的：'}));box.appendChild(thumbs(g.images,96,'取樣圖',C));smp.appendChild(box)})}
+      promptUI(s)}
     if(S.run)show(S.run.last,S.run.wall);
     async function start(){
-      var dd2=drawData(),tok=++S.pollTok,t0=Date.now();startBtn.disabled=true;msg.textContent='送出中…';
+      var dd2=drawData(),tok=++S.pollTok,t0=Date.now();startBtn.disabled=true;msg.textContent='送出中…';S.lastDraw=null;
       var nmv=S.name.trim()||('guided_draw_'+Date.now().toString(36));
-      var body={name:nmv,backend:p.backend,steps:p.draw.steps,sampleK:p.draw.sampleK};if(dd2.kind==='images')body.images=dd2.images;else body.seeds=dd2.seeds;
+      var body={name:nmv,backend:p.backend,steps:p.draw.steps,sampleK:p.draw.sampleK,guidance:S.guide,images:dd2.images};
+      if(p.draw.textCond&&dd2.withText>0)body.texts=dd2.texts;
       var r=await api('POST','/api/diffusion/start',body);
       if(r.ok===false){msg.textContent=r.error||'開始失敗';startBtn.disabled=false;return}
-      msg.textContent='已開始（後端：'+r.backend+'；步數 '+p.draw.steps+'；圖 '+dd2.n+' 張）';S.run={last:null,wall:null};
+      msg.textContent='已開始（後端：'+r.backend+'；步數 '+p.draw.steps+'；圖 '+dd2.n+' 張；'+(r.textCond?'依文字訓練':'不依文字')+'）';S.run={last:null,wall:null};
       for(;;){await new Promise(function(res){setTimeout(res,500)});if(tok!==S.pollTok)return;
         var s=await api('GET','/api/diffusion/status');S.run.last=s;var fin=s&&s.ok!==false&&s.state!=='running';if(fin)S.run.wall=Date.now()-t0;
         if(tok===S.pollTok&&stat.isConnected)show(s,fin?S.run.wall:null);

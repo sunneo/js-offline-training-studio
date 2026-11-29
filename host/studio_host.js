@@ -375,7 +375,7 @@ function createStudioHost(d) {
     const J = { id, name, dir, state: 'running', error: null, records: [], ckpt: null, stderr: '', buf: '' };
     const child = spawnLow(py, [P.join(hostDir, 'llm_full_cpu.py'), '--job', jobPath], { cwd: hostDir });
     J.child = child; llmFullJobs.set(id, J);
-    child.stdout.on('data', (d) => { J.buf += String(d); let i; while ((i = J.buf.indexOf('\n')) >= 0) { const ln = J.buf.slice(0, i).trim(); J.buf = J.buf.slice(i + 1); if (!ln) continue; let o = null; try { o = JSON.parse(ln); } catch (e) { o = null; } if (!o) continue; if (o.event === 'done') J.ckpt = { step: o.step, next_batch: o.next_batch, dir: o.ckpt || null, sha256: o.sha256 || null }; else if (o.event === 'sample') J.samples = o; else if (o.event === undefined && o.step !== undefined) J.records.push({ step: o.step, loss: o.loss, ms: o.ms }); } });
+    child.stdout.on('data', (d) => { J.buf += String(d); let i; while ((i = J.buf.indexOf('\n')) >= 0) { const ln = J.buf.slice(0, i).trim(); J.buf = J.buf.slice(i + 1); if (!ln) continue; let o = null; try { o = JSON.parse(ln); } catch (e) { o = null; } if (!o) continue; if (o.event === 'done') J.ckpt = { step: o.step, next_batch: o.next_batch, dir: o.ckpt || null, sha256: o.sha256 || null }; else if (o.event === 'sample') J.samples = o; else if (o.event === 'weights') J.weights = o.init; else if (o.event === undefined && o.step !== undefined) J.records.push({ step: o.step, loss: o.loss, ms: o.ms }); } });
     child.stderr.on('data', (d) => { J.stderr = (J.stderr + String(d)).slice(-2000); });
     child.on('exit', (code) => { if (J.state === 'stopped') return; if (code === 0 && J.ckpt) J.state = 'done'; else { J.state = 'error'; J.error = (code === 0 ? '沒有收到完成事件' : '退出碼 ' + code) + '：' + J.stderr.slice(-600); } });
     child.on('error', (e) => { J.state = 'error'; J.error = '無法啟動 Python：' + String(e.message || e); });
@@ -384,7 +384,7 @@ function createStudioHost(d) {
   function llmFullStatus(p) {
     const J = llmFullJobs.get(String((p && p.jobId) || ''));
     if (!J) return { ok: false, error: '找不到這個 llm_full 作業' };
-    return { ok: true, state: J.state, error: J.error, records: J.records.slice(-500), ckpt: J.ckpt, samples: J.samples || null };
+    return { ok: true, state: J.state, error: J.error, records: J.records.slice(-3000), ckpt: J.ckpt, samples: J.samples || null, weights: J.state === 'done' ? (J.weights || null) : null };
   }
 
   async function extStart(p) {

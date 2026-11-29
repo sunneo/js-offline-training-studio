@@ -44,7 +44,9 @@ function fakeNavigator(opts) {
     createShaderModule({ code }) { return { code }; },
     createComputePipeline({ compute }) {
       const m = /@kernel\s+(\w+)/.exec(compute.module.code);
-      return { kernel: m ? m[1] : 'unknown', getBindGroupLayout() { return {}; } };
+      // 非因果版本（B1）的核心沿用同名的 @kernel 標記，差別只在遮罩被拿掉：注意力核心的原始碼沒有因果遮罩的比較式就是非因果
+      const nc = /@kernel\s+attn/.test(compute.module.code) && !/j <= i|i >= j/.test(compute.module.code);
+      return { kernel: m ? m[1] : 'unknown', nc: nc, getBindGroupLayout() { return {}; } };
     },
     createBindGroup({ entries }) {
       // 綁定：儲存緩衝區要 STORAGE，uniform 要 UNIFORM（兩者都不是就是驗證錯誤）
@@ -173,13 +175,13 @@ function fakeNavigator(opts) {
       const T = u32(e[5])[0], H = u32(e[5])[1], hd = u32(e[5])[2], n = T * H * hd, d = H * hd;
       const kt = f32(e[1], n), kk = new Float32Array(n);
       for (let t = 0; t < T; t++) for (let r = 0; r < d; r++) { const h = Math.floor(r / hd), c = r % hd; kk[t * d + r] = kt[(h * hd + c) * T + t]; }
-      const rr = TS.attnFwdRef(f32(e[0], n), kk, f32(e[2], n), T, H, hd);
+      const rr = TS.attnFwdRef(f32(e[0], n), kk, f32(e[2], n), T, H, hd, !op.pipe.nc);
       f32(e[3], n).set(rr.ao); f32(e[4], H * T * T).set(rr.pm);
     } else if (k === 'attn_fwd') {
       // O8 整步：綁定 0 q、1 k、2 v、3 ao(寫)、4 pm(寫，H·T·T)、5 uniform（T、H、hd 為 u32，sc 為 f32 位於位元組 12）
       const TS = require('../../training/train_step_device.js');
       const T = u32(e[5])[0], H = u32(e[5])[1], hd = u32(e[5])[2], n = T * H * hd;
-      const r = TS.attnFwdRef(f32(e[0], n), f32(e[1], n), f32(e[2], n), T, H, hd);
+      const r = TS.attnFwdRef(f32(e[0], n), f32(e[1], n), f32(e[2], n), T, H, hd, !op.pipe.nc);
       f32(e[3], n).set(r.ao); f32(e[4], H * T * T).set(r.pm);
     } else if (k === 'attn_bwd_kv' || k === 'attn_bwd_kv_dit' || k === 'attn_bwd_q') {
       // attn_bwd_kv_dit：同 kv，但 uniform 在綁定 8（dio 與 daoT 為讀取，參考實作內部重算 di，故忽略）
@@ -188,10 +190,10 @@ function fakeNavigator(opts) {
       const ui = k === 'attn_bwd_kv_dit' ? 8 : (k === 'attn_bwd_kv' ? 7 : 6), T = u32(e[ui])[0], H = u32(e[ui])[1], hd = u32(e[ui])[2], n = T * H * hd;
       if (k !== 'attn_bwd_q') {
         // dK、dV 不用 k（只有 dQ 用）；這裡把 q 放在 k 的位置，只取 dk、dv
-        const r = TS.attnBwdRef(f32(e[2], n), f32(e[0], n), f32(e[0], n), f32(e[1], n), f32(e[3], H * T * T), T, H, hd);
+        const r = TS.attnBwdRef(f32(e[2], n), f32(e[0], n), f32(e[0], n), f32(e[1], n), f32(e[3], H * T * T), T, H, hd, !op.pipe.nc);
         f32(e[5], n).set(r.dk); f32(e[6], n).set(r.dv);
       } else {
-        const r = TS.attnBwdRef(f32(e[2], n), f32(e[0], n), f32(e[0], n), f32(e[1], n), f32(e[3], H * T * T), T, H, hd);
+        const r = TS.attnBwdRef(f32(e[2], n), f32(e[0], n), f32(e[0], n), f32(e[1], n), f32(e[3], H * T * T), T, H, hd, !op.pipe.nc);
         f32(e[5], n).set(r.dq);
       }
     } else if (k === 'attn_bwd_q_vt') {
@@ -202,9 +204,9 @@ function fakeNavigator(opts) {
       for (let t = 0; t < T; t++) for (let r = 0; r < d; r++) { const h = Math.floor(r / hd), c = r % hd; vv[t * d + r] = vt[(h * hd + c) * T + t]; }
       const daoA = f32(e[2], n), aoA = f32(e[4], n), dioA = f32(e[6], H * T);
       for (let i = 0; i < T; i++) for (let h = 0; h < H; h++) { let s = 0; for (let u2 = 0; u2 < hd; u2++) s += daoA[i * d + h * hd + u2] * aoA[i * d + h * hd + u2]; dioA[h * T + i] = s; }
-      const r = TS.attnBwdRef(daoA, f32(e[0], n), f32(e[0], n), vv, f32(e[3], H * T * T), T, H, hd);
+      const r = TS.attnBwdRef(daoA, f32(e[0], n), f32(e[0], n), vv, f32(e[3], H * T * T), T, H, hd, !op.pipe.nc);
       f32(e[5], n).set(r.dq);
-    } else if (k === 'rms_bwd') {
+    } else if (k === 'rms_bwd' || k === 'rms_bwd_par') {   // 平行版與逐列版綁定相同、數值同一個參考
       // 綁定 0 dy、1 x、2 g、3 dx(寫)、4 uniform（T、d 為 u32，eps 為 f32 位於位元組 8）
       const TS = require('../../training/train_step_device.js');
       const T = u32(e[4])[0], dd = u32(e[4])[1], eps = new Float32Array(e[4].data, 8, 1)[0];

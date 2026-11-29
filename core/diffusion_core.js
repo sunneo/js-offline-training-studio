@@ -97,8 +97,8 @@ function gaussArr(seed, n, scale) {
 }
 // 最小 DiT 的初始權重（列優先扁平陣列）。形狀見 cfg：pd＝p·p（灰階）、N＝(H/p)·(W/p)、d、F＝2d、2 個區塊、單一注意力頭（H＝heads）。
 function ditDims(cfg) {
-  const N = (cfg.H / cfg.patch) * (cfg.W / cfg.patch), pd = cfg.patch * cfg.patch;
-  return { N, pd, d: cfg.d, F: cfg.F, heads: cfg.heads, L: cfg.L };
+  const N = (cfg.H / cfg.patch) * (cfg.W / cfg.patch), pd = cfg.patch * cfg.patch * (cfg.C || 1);   // C＝通道數（灰階 1、彩色 3），patch 內的排列是 iy、ix、通道
+  return { N, pd, d: cfg.d, F: cfg.F, heads: cfg.heads, L: cfg.L, C: cfg.C || 1, textCond: !!cfg.textCond, V: 256 };
 }
 function ditInit(cfg, seed) {
   const D = ditDims(cfg), d = D.d, F = D.F;
@@ -109,7 +109,40 @@ function ditInit(cfg, seed) {
     const b = 100 * (l + 1);
     blocks.push({ g1: ones(d), Wq: n(d * d, 0.1, b + 1), Wk: n(d * d, 0.1, b + 2), Wv: n(d * d, 0.1, b + 3), Wo: n(d * d, 0.1, b + 4), g2: ones(d), Wg: n(d * F, 0.1, b + 5), Wu: n(d * F, 0.1, b + 6), Wd: n(F * d, 0.1, b + 7) });
   }
-  return { Wpe: n(D.pd * d, 0.2, 1), pos: n(D.N * d, 0.1, 2), Wt: n(d * d, 0.2, 3), blocks: blocks, gf: ones(d), Wout: n(d * D.pd, 0.2, 4) };
+  const init = { Wpe: n(D.pd * d, 0.2, 1), pos: n(D.N * d, 0.1, 2), Wt: n(d * d, 0.2, 3), blocks: blocks, gf: ones(d), Wout: n(d * D.pd, 0.2, 4) };
+  // 文字條件（cfg.textCond）：位元組嵌入表 Emb（256×d）與條件投影 Wc（d×d）；沒開條件時不多這兩個，舊權重格式不變
+  if (cfg.textCond) { init.Emb = n(256 * d, 0.1, 5); init.Wc = n(d * d, 0.2, 6); }
+  return init;
+}
+// 彩色（或任意通道數）影像與 patch 的互轉：影像列優先、每個像素的通道相鄰（H×W×C）；patch 內排列 iy、ix、通道
+function patchifyC(img, H, W, p, C) {
+  const gy = H / p, gx = W / p, pd = p * p * C, out = new Float64Array(gy * gx * pd); let k = 0;
+  for (let py = 0; py < gy; py++) for (let px = 0; px < gx; px++) for (let iy = 0; iy < p; iy++) for (let ix = 0; ix < p; ix++) for (let c = 0; c < C; c++) out[k++] = img[((py * p + iy) * W + (px * p + ix)) * C + c];
+  return out;
+}
+function unpatchifyC(x, H, W, p, C) {
+  const gy = H / p, gx = W / p, out = new Float64Array(H * W * C); let k = 0;
+  for (let py = 0; py < gy; py++) for (let px = 0; px < gx; px++) for (let iy = 0; iy < p; iy++) for (let ix = 0; ix < p; ix++) for (let c = 0; c < C; c++) out[((py * p + iy) * W + (px * p + ix)) * C + c] = x[k++];
+  return out;
+}
+// 文字轉詞元：UTF-8 位元組（0 到 255），最多 maxLen 個。理由：不需要詞表、任何語言（含中文）都能用、不會有沒看過的字，最薄版夠用。
+function encodeText(text, maxLen) {
+  const s = String(text == null ? '' : text); let b;
+  if (typeof TextEncoder !== 'undefined') b = Array.from(new TextEncoder().encode(s)); else b = Array.from(Buffer.from(s, 'utf8'));
+  return b.slice(0, maxLen == null ? 24 : maxLen);
+}
+// 條件向量：詞元嵌入的平均（d 維）；沒有詞元（空條件）就是零向量。emb 為 256×d 扁平陣列。
+function condVec(emb, d, toks) {
+  const out = new Float64Array(d); if (!toks || !toks.length) return out;
+  for (const t of toks) for (let j = 0; j < d; j++) out[j] += emb[t * d + j];
+  for (let j = 0; j < d; j++) out[j] /= toks.length;
+  return out;
+}
+// 無分類器引導：ε̂＝ε_空 ＋ w·(ε_條件 − ε_空)（w＝1 就是純條件預測）
+function cfgMix(epsU, epsC, w) {
+  const out = new Float64Array(epsU.length);
+  for (let i = 0; i < out.length; i++) out[i] = epsU[i] + w * (epsC[i] - epsU[i]);
+  return out;
 }
 // 線性排程的 T 步（與 PyTorch 對拍用）與取樣時間表（DDIM 等距取 k 步，由 T−1 往下）
 function ddimSchedule(T, k) {
@@ -117,5 +150,5 @@ function ddimSchedule(T, k) {
   return ts;
 }
 
-return { betasLinear, betasCosine, alphaBars, qSample, predX0, epsMse, ddimStep, sinusoidal, synthGray, patchifyGray, unpatchifyGray, gaussArr, ditDims, ditInit, ddimSchedule };
+return { betasLinear, betasCosine, alphaBars, qSample, predX0, epsMse, ddimStep, sinusoidal, synthGray, patchifyGray, unpatchifyGray, patchifyC, unpatchifyC, encodeText, condVec, cfgMix, gaussArr, ditDims, ditInit, ddimSchedule };
 });

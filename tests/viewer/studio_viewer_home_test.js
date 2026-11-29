@@ -18,5 +18,7 @@ check('新增樣式文字不小於 12px', !/\.(gd|gd-[\w-]+|gd-card [\w.-]+)\{[^
 check('選單項目用人話命名（沒有 Close／英文縮寫混入）', ids.length === 10 && !/data-tool[^>]*Close/.test(T));
 check('畫圖畫面有 step2draw、step3draw、step4draw，並從三個步驟分流', /function step2draw\(\)/.test(T) && /function step3draw\(\)/.test(T) && /function step4draw\(\)/.test(T) && /if\(S\.topic==='draw'\)return step2draw\(\)/.test(T) && /if\(S\.topic==='draw'\)return step3draw\(\)/.test(T) && /if\(S\.topic==='draw'\)return step4draw\(\)/.test(T));
 check('畫圖開始呼叫擴散開始與狀態路由，取樣圖與訓練圖用小畫布顯示', /\/api\/diffusion\/start/.test(T) && /\/api\/diffusion\/status/.test(T) && /id:'gdSamples'/.test(T) && /createImageBitmap/.test(T));
-check('畫圖資料：圖片資料夾用整個資料夾選取，圖縮成 8×8 灰階、最多 64 張', /webkitdirectory/.test(T) && /out\.length<64/.test(T));
+check('畫圖資料：圖片資料夾用整個資料夾選取，圖縮成 8×8 彩色、最多 64 張，同名文字檔與 jsonl／csv 對照表給描述', /webkitdirectory/.test(T) && /out\.length<64/.test(T) && /parseCaptionTable/.test(T) && /pairCaptions/.test(T) && /\.txt/.test(T));
+check('畫圖畫面：訓練後有文字輸入框、引導係數滑桿、畫圖按鈕，呼叫取樣路由；沒文字會退回並說明', /id:'gdPrompt'/.test(T) && /id:'gdGuide'/.test(T) && /id:'gdDraw'/.test(T) && /\/api\/diffusion\/sample/.test(T) && /退回|不依文字/.test(T) && /id:'gdNoText'/.test(T));
+check('畫圖畫面不再有「還不能依文字畫」警語', !/還不能依文字畫/.test(T));
 console.log(ok + ' passed, ' + bad + ' failed'); process.exit(bad ? 1 : 0);

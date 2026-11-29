@@ -15,7 +15,7 @@ const TREE = {
     { id: 'vlm', label: 'VLM（視覺語言模型）', status: 'available',
       note: 'VLM＝最小視覺編碼器（patch 線性嵌入＋位置＋線性投影，無注意力）接上語言模型的前置嵌入；影像是合成的（由種子決定的圖樣），不是真實照片。資料每行可帶 "image" 種子；影像位置不計損失，只計助理回覆。只在手動選的 cudaweb 或 cpu-py 上跑；尚未有真實影像或注意力式編碼器。' },
     { id: 'diffusion', label: 'Diffusion（擴散模型）', status: 'available', format: 'diffusion',
-      note: '畫圖＝最小版的小型擴散模型（小型 DiT：8×8 灰階、2 個區塊）：從雜訊一步一步去雜訊（DDIM）畫出圖。目前還不能依文字畫，只會學著畫出像訓練圖的圖樣；影像是灰階小圖，步數太少時畫出來幾乎是雜訊。只在手動選的 cudaweb 或 cpu-py 上跑（能力由伺服器回報）。' },
+      note: '畫圖＝最小版的小型擴散模型（小型 DiT：8×8 小圖、2 個區塊）：從雜訊一步一步去雜訊（DDIM）畫出圖。資料每張圖配一句描述時，訓練出來就能「輸入一句話、畫出圖」（文字轉位元組、嵌入後平均，加到時間向量；訓練時隨機丟掉一部分描述，取樣用引導係數調整多聽話）；資料沒有描述就只能畫不依文字的圖。它很小，只學得會簡單的顏色與圖樣，不是一般的文字生圖。只在手動選的 cudaweb 或 cpu-py 上跑（能力由伺服器回報）。' },
   ],
 };
 
@@ -83,7 +83,7 @@ function TC() { return (typeof module === 'object' && module.exports) ? require(
 const TOPICS = [
   { id: 'lm', label: '語言模型', desc: '對話、先想再答、呼叫工具', status: 'available' },
   { id: 'vlm', label: '看圖說話', desc: '影像加文字：合成影像加文字，用最小視覺編碼器（不是真實照片）', status: 'available' },
-  { id: 'draw', label: '畫圖', desc: '最小版：學著畫出像訓練圖的小灰階圖（還不能依文字畫）', status: 'available', needsCap: 'diffusion', missing: '尚未提供：伺服器沒有回報擴散訓練路由。' },
+  { id: 'draw', label: '畫圖', desc: '輸入一句話畫出小圖（最小版：資料要圖配文字；沒有文字就只能畫不依文字的圖）', status: 'available', needsCap: 'diffusion', missing: '尚未提供：伺服器沒有回報擴散訓練路由。' },
 ];
 const ABILITIES = [
   { id: 'think', label: '先想再答', desc: '先寫出思考過程，再給答案' },
@@ -130,6 +130,41 @@ function drawBackends(caps) { const c = (caps && caps.diffusion) || {}; const ou
 // 畫圖的內建小範例：8 張合成灰階圖樣（種子 1 到 8）。灰階公式與 diffusion_core.synthGray 相同（測試對拍），讓畫面不必另外載入擴散核心就能預覽。
 function drawSampleSeeds() { return [1, 2, 3, 4, 5, 6, 7, 8]; }
 function synthGray(seed, H, W) { const out = new Array(H * W); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) out[y * W + x] = ((7 * y + 13 * x + 31 * seed) % 255) / 255 - 0.5; return out; }
+// 畫圖的內建圖文範例：6 種純色各配一句描述（彩色 8×8×3，值 -0.5 到 0.5，通道相鄰）。真的資料，使用者不用準備就能看到「依文字畫」。
+const DRAW_COLORS = [['紅色', [0.5, -0.5, -0.5]], ['藍色', [-0.5, -0.5, 0.5]], ['綠色', [-0.5, 0.5, -0.5]], ['黃色', [0.5, 0.5, -0.5]], ['白色', [0.5, 0.5, 0.5]], ['黑色', [-0.5, -0.5, -0.5]]];
+function drawSamplePairs() {
+  return DRAW_COLORS.map((c) => { const img = []; for (let i = 0; i < 64; i++) for (let k = 0; k < 3; k++) img.push(c[1][k]); return { text: c[0], image: img }; });
+}
+// 圖片與描述的配對。txtMap：{ 不含副檔名的檔名: 文字 }（同名文字檔，x.png 配 x.txt）；table：parseCaptionTable 的 map（單一 jsonl 或 csv 對照）。
+// 優先順序：同名文字檔 → 對照表（完整檔名，再不含副檔名）。沒有描述的圖留空字串（訓練時當空條件）。
+function baseOf(name) { const b = String(name).replace(/\\/g, '/').split('/').pop(); return b; }
+function stemOf(name) { return baseOf(name).replace(/\.[^.]*$/, ''); }
+function pairCaptions(imageNames, txtMap, table) {
+  const caps = imageNames.map((n) => { const st = stemOf(n), b = baseOf(n); const v = (txtMap && txtMap[st] != null && String(txtMap[st]).trim()) || (table && (table[b] != null ? table[b] : table[st])) || ''; return String(v).trim(); });
+  const withText = caps.filter((x) => x).length;
+  return { captions: caps, withText: withText, without: caps.length - withText };
+}
+// 對照表：jsonl（每行 {file|image|name|path, text|caption|description}）、csv（每行「檔名,描述」，第一行若是 file,text 之類的欄名就略過）。
+// 回傳 { map:{ 檔名: 描述, 不含副檔名的檔名: 描述 }, errors:[{ line, message }] }
+function parseCaptionTable(text, filename) {
+  const map = {}, errors = []; const isCsv = /\.csv$/i.test(String(filename || ''));
+  String(text == null ? '' : text).split(/\r?\n/).forEach((ln, i) => {
+    if (!ln.trim()) return;
+    let file, cap;
+    if (isCsv) {
+      const k = ln.indexOf(','); if (k < 0) { errors.push({ line: i + 1, message: '要有逗號分隔檔名與描述' }); return; }
+      file = ln.slice(0, k).trim().replace(/^"|"$/g, ''); cap = ln.slice(k + 1).trim().replace(/^"|"$/g, '');
+      if (i === 0 && /^(file|filename|image|name|path|檔名)$/i.test(file)) return;
+    } else {
+      let o; try { o = JSON.parse(ln); } catch (e) { errors.push({ line: i + 1, message: '不是正確的 JSON' }); return; }
+      file = o && (o.file || o.image || o.name || o.path); cap = o && (o.text != null ? o.text : (o.caption != null ? o.caption : o.description));
+      if (typeof file !== 'string' || typeof cap !== 'string') { errors.push({ line: i + 1, message: '要有檔名（file、image、name、path 其一）與描述（text、caption、description 其一），都是字串' }); return; }
+    }
+    if (!file) { errors.push({ line: i + 1, message: '檔名是空的' }); return; }
+    map[baseOf(file)] = cap; map[stemOf(file)] = map[stemOf(file)] != null ? map[stemOf(file)] : cap;
+  });
+  return { map: map, errors: errors };
+}
 // 選擇結果。sel：{ topic, abilities:[], moe:bool, methods:[], backend, train, caps }。
 // caps 是伺服器回報的能力（GET /api/llmfull/capabilities 的 { moe:{ cpuPy, cudaweb } }）；沒有 caps 或旗標都沒開＝專家混合的訓練路由沒接，據實說明。
 function planGuided(sel) {
@@ -154,9 +189,9 @@ function planGuided(sel) {
   const backend = moeOn && routeWired && !moeGpu ? 'cpu-py' : (s.backend || 'cudaweb');
   if (topic.id === 'draw') {
     const bks = drawBackends(s.caps), be = bks.indexOf(s.backend) >= 0 ? s.backend : bks[0];
-    const steps = Math.max(1, Math.min(300, parseInt(s.steps, 10) || 60)), sampleK = Math.max(1, Math.min(8, parseInt(s.sampleK, 10) || 4));
+    const steps = Math.max(1, Math.min(3000, parseInt(s.steps, 10) || 1200)), sampleK = Math.max(1, Math.min(8, parseInt(s.sampleK, 10) || 4));
     return { ok: true, topic: topic, abilities: [], format: 'diffusion', formatLabel: FORMAT_LABEL.diffusion, flow: FORMAT_FLOW.diffusion, objectives: ['sft'], unsupported: [], startBlocked: null,
-      backend: be, backends: bks, moe: null, routeWired: true, notes: [findNode(TREE, 'diffusion').note], draw: { steps: steps, sampleK: sampleK }, train: Object.assign({}, REASON_DEFAULTS.train, { steps: steps }) };
+      backend: be, backends: bks, moe: null, routeWired: true, notes: [findNode(TREE, 'diffusion').note], draw: { steps: steps, sampleK: sampleK, textCond: !!(s.caps && s.caps.diffusion && s.caps.diffusion.textCond), guidance: 3 }, train: Object.assign({}, REASON_DEFAULTS.train, { steps: steps }) };
   }
   const unsupported = methodsIn.filter((m) => !METHODS.find((x) => x.id === m).wired);
   return {
@@ -282,5 +317,5 @@ function previewSegments(rec) {
   return out;
 }
 
-return { TREE, listNodes, findNode, plan, REASON_DEFAULTS, formatThinkAnswer, parseThinkAnswer, TOPICS, topicState, drawBackends, drawSampleSeeds, synthGray, ABILITIES, METHODS, MOE_NOTE, MOE_CPU_NOTE, FORMAT_LABEL, FORMAT_FLOW, formatFor, planGuided, summaryLine, buildRecord, sampleRecords, toJsonl, validateJsonl, previewSegments };
+return { TREE, listNodes, findNode, plan, REASON_DEFAULTS, formatThinkAnswer, parseThinkAnswer, TOPICS, topicState, drawBackends, drawSampleSeeds, synthGray, drawSamplePairs, pairCaptions, parseCaptionTable, ABILITIES, METHODS, MOE_NOTE, MOE_CPU_NOTE, FORMAT_LABEL, FORMAT_FLOW, formatFor, planGuided, summaryLine, buildRecord, sampleRecords, toJsonl, validateJsonl, previewSegments };
 });

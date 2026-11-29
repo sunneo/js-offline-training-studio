@@ -32,12 +32,14 @@ check('畫圖的選擇結果：後端依能力（兩個都有時先 cudaweb；�
   const both = G.planGuided({ topic: 'draw', caps: { diffusion: { cpuPy: true, cudaweb: true } } });
   assert.strictEqual(both.ok, true); assert.strictEqual(both.format, 'diffusion'); assert.strictEqual(both.backend, 'cudaweb');
   assert.deepStrictEqual(both.backends, ['cudaweb', 'cpu-py']);
-  assert.strictEqual(both.draw.steps, 60); assert.strictEqual(both.draw.sampleK, 4);
+  assert.strictEqual(both.draw.steps, 1200); assert.strictEqual(both.draw.sampleK, 4);
   const pick = G.planGuided({ topic: 'draw', backend: 'cpu-py', steps: 9999, sampleK: 99, caps: { diffusion: { cpuPy: true, cudaweb: true } } });
-  assert.strictEqual(pick.backend, 'cpu-py'); assert.strictEqual(pick.draw.steps, 300); assert.strictEqual(pick.draw.sampleK, 8);
+  assert.strictEqual(pick.backend, 'cpu-py'); assert.strictEqual(pick.draw.steps, 3000); assert.strictEqual(pick.draw.sampleK, 8);
   const cpu = G.planGuided({ topic: 'draw', backend: 'cudaweb', caps: { diffusion: { cpuPy: true, cudaweb: false } } });
   assert.strictEqual(cpu.backend, 'cpu-py');
-  assert.ok(cpu.notes.some((x) => /不能依文字/.test(x)));
+  assert.ok(cpu.notes.some((x) => /沒有描述就只能畫不依文字的圖/.test(x)));
+  assert.strictEqual(cpu.draw.textCond, false);
+  assert.strictEqual(G.planGuided({ topic: 'draw', caps: { diffusion: { cpuPy: true, cudaweb: true, textCond: true } } }).draw.textCond, true);
   assert.ok(/畫圖/.test(G.summaryLine(both, { gpu: true })) && /處理器/.test(G.summaryLine(cpu, { gpu: false })));
 });
 check('能力是集合：空＝一般對話、各自一種、兩個都勾＝組合格式（與勾選順序無關）', () => {

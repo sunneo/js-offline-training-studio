@@ -17,11 +17,11 @@ check('LLM → 推理、LLM → MoE 與 function call、VLM、Diffusion 都是 a
   assert.deepStrictEqual(avail, ['llm.reason', 'llm.moe_tool', 'vlm', 'diffusion']);
   leaves.filter((n) => n.status !== 'available').forEach((n) => assert.ok(n.missing && n.missing.indexOf('尚未提供') === 0, n.id + ' 沒有缺項說明'));
 });
-check('plan(diffusion)：走通，格式 diffusion，說明最小版小型 DiT、灰階、還不能依文字畫（誠實）', () => {
+check('plan(diffusion)：走通，格式 diffusion，說明最小版小型 DiT、資料要圖配文字、沒有文字就不依文字（誠實）', () => {
   const p = G.plan('diffusion');
   assert.strictEqual(p.ok, true);
   assert.strictEqual(p.format, 'diffusion');
-  assert.ok(/小型 DiT/.test(p.note) && /灰階/.test(p.note) && /不能依文字/.test(p.note));
+  assert.ok(/小型 DiT/.test(p.note) && /輸入一句話/.test(p.note) && /沒有描述就只能畫不依文字的圖/.test(p.note) && !/還不能依文字畫/.test(p.note));
 });
 check('plan(llm.reason)：ok，預設格式 think_answer、後端 auto、目標 sft', () => {
   const p = G.plan('llm.reason');

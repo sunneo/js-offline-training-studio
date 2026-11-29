@@ -23,6 +23,22 @@ out = {
   "sinusoid_t5_d8": [float(v) for v in D.sinusoidal(5, 8)],
   "ddimSchedule_T100_k5": [int((T - 1) * (1 - i / 5) + 0.5) for i in range(5)],
 }
+# 文字條件（2026-11-30）：位元組嵌入平均、無分類器引導混合、文字轉位元組、彩色 patch 還原。嵌入表用公式（JS 端同式），不存大表。
+d_c = 8
+emb = [((i * 37) % 101) / 100 - 0.5 for i in range(256 * d_c)]
+toks = [3, 17, 17, 200]
+Pc = {"Emb": torch.tensor(emb, dtype=torch.float64).reshape(256, d_c), "Wc": torch.zeros(d_c, d_c, dtype=torch.float64)}
+eu = [0.1 * i - 0.3 for i in range(8)]
+ec = [0.05 * (i % 3) + 0.2 for i in range(8)]
+cfg_c = {"H": 4, "W": 4, "patch": 2, "C": 3}
+xs = [((i * 7) % 13) / 13 - 0.5 for i in range(4 * 12)]
+out["condVec"] = [float(v) for v in D.cond_vec(Pc, toks, d_c)]
+out["condVecEmpty"] = [float(v) for v in D.cond_vec(Pc, [], d_c)]
+out["cfgMix_w3"] = [float(torch.tensor(eu[i], dtype=torch.float64) + 3.0 * (torch.tensor(ec[i], dtype=torch.float64) - torch.tensor(eu[i], dtype=torch.float64))) for i in range(8)]
+out["epsU"] = eu; out["epsC"] = ec
+out["encodeText_紅色藍"] = list("紅色藍".encode("utf-8"))
+out["unpatchifyC_4x4x3"] = D.unpatchify(torch.tensor(xs, dtype=torch.float64).reshape(4, 12), cfg_c)
+out["unpatchifyC_in"] = xs
 with open(a.out, "w", encoding="utf-8") as f:
     json.dump(out, f, indent=1)
 print("wrote", a.out)
