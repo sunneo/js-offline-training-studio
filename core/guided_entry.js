@@ -135,6 +135,60 @@ const DRAW_COLORS = [['紅色', [0.5, -0.5, -0.5]], ['藍色', [-0.5, -0.5, 0.5]
 function drawSamplePairs() {
   return DRAW_COLORS.map((c) => { const img = []; for (let i = 0; i < 64; i++) for (let k = 0; k < 3; k++) img.push(c[1][k]); return { text: c[0], image: img }; });
 }
+// ---- 形狀圖文範例（16×16 彩色）：形狀（圓形、方形、三角形）× 顏色（6 種）× 位置（左邊、中間、右邊），由程式畫出，不是檔案 ----
+// 描述的寫法：「紅色圓形」（中間不寫位置）、「藍色方形在左邊」、「綠色三角形在右邊」。背景是黑色（-0.5），前景是純色，沒有邊緣平滑。
+const SHAPE_COLORS = [['紅色', [0.5, -0.5, -0.5]], ['藍色', [-0.5, -0.5, 0.5]], ['綠色', [-0.5, 0.5, -0.5]], ['黃色', [0.5, 0.5, -0.5]], ['紫色', [0.5, -0.5, 0.5]], ['橘色', [0.5, 0.0, -0.5]]];
+const SHAPE_KINDS = ['圓形', '方形', '三角形'], SHAPE_POS = [['左邊', 4], ['中間', 8], ['右邊', 12]];
+// 留出的組合：訓練時不放，之後拿來測組合泛化。每個顏色、形狀、位置單獨都在別的組合裡出現過。
+const SHAPE_HOLDOUT = [['藍色', '三角形', '中間'], ['綠色', '圓形', '右邊'], ['紅色', '方形', '左邊'], ['黃色', '三角形', '左邊'], ['紫色', '圓形', '中間'], ['橘色', '方形', '右邊']];
+function shapeText(color, kind, pos) { return color + kind + (pos === '中間' ? '' : '在' + pos); }
+// 前景遮罩（SIZE×SIZE，1＝前景）：形狀外接框 8×8，中心在 (cx, 8)
+function shapeMask(kind, cx, SIZE) {
+  const m = new Array(SIZE * SIZE).fill(0), cy = SIZE / 2;
+  for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) {
+    const dx = x + 0.5 - cx, dy = y + 0.5 - cy; let on = false;
+    if (kind === '圓形') on = dx * dx + dy * dy <= 4.1 * 4.1;
+    else if (kind === '方形') on = Math.abs(dx) <= 3.6 && Math.abs(dy) <= 3.6;
+    else on = dy >= -4 && dy <= 4 && Math.abs(dx) <= (dy + 4) / 2;
+    m[y * SIZE + x] = on ? 1 : 0;
+  }
+  return m;
+}
+function shapeImage(color, kind, pos) {
+  const SIZE = 16, col = SHAPE_COLORS.find((c) => c[0] === color)[1], cx = SHAPE_POS.find((p) => p[0] === pos)[1], m = shapeMask(kind, cx, SIZE), img = [];
+  for (let i = 0; i < SIZE * SIZE; i++) for (let k = 0; k < 3; k++) img.push(m[i] ? col[k] : -0.5);
+  return img;
+}
+// 全部組合（54 個）；holdout＝true 的是留出的。drawShapePairs() 只回訓練用的（48 個），drawShapeHoldout() 回留出的（6 個）。
+function allShapeCombos() { const out = []; SHAPE_COLORS.forEach((c) => SHAPE_KINDS.forEach((k) => SHAPE_POS.forEach((p) => { const ho = SHAPE_HOLDOUT.some((h) => h[0] === c[0] && h[1] === k && h[2] === p[0]); out.push({ color: c[0], kind: k, pos: p[0], text: shapeText(c[0], k, p[0]), holdout: ho }); }))); return out; }
+function drawShapePairs() { return allShapeCombos().filter((c) => !c.holdout).map((c) => ({ text: c.text, image: shapeImage(c.color, c.kind, c.pos), color: c.color, kind: c.kind, pos: c.pos })); }
+function drawShapeHoldout() { return allShapeCombos().filter((c) => c.holdout); }
+// 客觀量測一張取樣圖（img：SIZE×SIZE×3，通道相鄰，-0.5 到 0.5）。前景＝離背景（-0.5）夠遠的像素（最大通道值比背景高 0.25 以上，也就是亮度分量 ≥ 0.25）。
+// 回傳：前景面積比、前景平均色（0 到 1）、外接框、外接框填滿率（方形約 1、圓形約 0.785、三角形約 0.5）、前景重心（0 到 1，左到右）。
+function measureShapeImage(img, SIZE) {
+  SIZE = SIZE || 16; let n = 0, sx = 0, sy = 0, r = 0, g = 0, b = 0, x0 = SIZE, x1 = -1, y0 = SIZE, y1 = -1;
+  for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) {
+    const i = (y * SIZE + x) * 3, R = img[i] + 0.5, G = img[i + 1] + 0.5, B = img[i + 2] + 0.5;
+    if (Math.max(R, G, B) >= 0.25) { n++; sx += x + 0.5; sy += y + 0.5; r += R; g += G; b += B; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  }
+  if (!n) return { area: 0, rgb: [0, 0, 0], bbox: null, fill: 0, cx: null, cy: null };
+  const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+  return { area: n / (SIZE * SIZE), rgb: [r / n, g / n, b / n], bbox: [x0, y0, x1, y1], fill: n / (bw * bh), cx: sx / n / SIZE, cy: sy / n / SIZE };
+}
+// 判定一張圖是否符合描述（color、kind、pos 是描述的三個詞）。顏色：前景平均色離目標色（0.0 或 1.0 的三通道）最近，且距離 ≤ 0.35（歐氏距離）；
+// 形狀：填滿率最接近的那一類（方形 1.0、圓形 0.785、三角形 0.5），且前景面積比 ≥ 0.1；位置：重心 x 落在對應區間（左 < 0.4、中 0.4 到 0.6、右 > 0.6）。
+const SHAPE_FILL = { '方形': 1.0, '圓形': 0.785, '三角形': 0.5 };
+function judgeShapeImage(img, color, kind, pos, SIZE) {
+  const m = measureShapeImage(img, SIZE);
+  if (!m.area) return { color: false, shape: false, pos: false, all: false, m: m };
+  const tgt = SHAPE_COLORS.find((c) => c[0] === color)[1].map((v) => v + 0.5);
+  const dist = (a) => Math.sqrt(a.reduce((s, v, i) => s + (v - tgt[i]) * (v - tgt[i]), 0));
+  const colorOk = SHAPE_COLORS.every((c) => c[0] === color || Math.sqrt(m.rgb.reduce((s, v, i) => s + (v - (c[1][i] + 0.5)) * (v - (c[1][i] + 0.5)), 0)) > dist(m.rgb)) && dist(m.rgb) <= 0.35;
+  const near = Object.keys(SHAPE_FILL).sort((a, b) => Math.abs(SHAPE_FILL[a] - m.fill) - Math.abs(SHAPE_FILL[b] - m.fill))[0];
+  const shapeOk = near === kind && m.area >= 0.1;
+  const posOk = pos === '左邊' ? m.cx < 0.4 : pos === '右邊' ? m.cx > 0.6 : (m.cx >= 0.4 && m.cx <= 0.6);
+  return { color: colorOk, shape: shapeOk, pos: posOk, all: colorOk && shapeOk && posOk, m: m };
+}
 // 圖片與描述的配對。txtMap：{ 不含副檔名的檔名: 文字 }（同名文字檔，x.png 配 x.txt）；table：parseCaptionTable 的 map（單一 jsonl 或 csv 對照）。
 // 優先順序：同名文字檔 → 對照表（完整檔名，再不含副檔名）。沒有描述的圖留空字串（訓練時當空條件）。
 function baseOf(name) { const b = String(name).replace(/\\/g, '/').split('/').pop(); return b; }
@@ -317,5 +371,5 @@ function previewSegments(rec) {
   return out;
 }
 
-return { TREE, listNodes, findNode, plan, REASON_DEFAULTS, formatThinkAnswer, parseThinkAnswer, TOPICS, topicState, drawBackends, drawSampleSeeds, synthGray, drawSamplePairs, pairCaptions, parseCaptionTable, ABILITIES, METHODS, MOE_NOTE, MOE_CPU_NOTE, FORMAT_LABEL, FORMAT_FLOW, formatFor, planGuided, summaryLine, buildRecord, sampleRecords, toJsonl, validateJsonl, previewSegments };
+return { TREE, listNodes, findNode, plan, REASON_DEFAULTS, formatThinkAnswer, parseThinkAnswer, TOPICS, topicState, drawBackends, drawSampleSeeds, synthGray, drawSamplePairs, SHAPE_COLORS, SHAPE_KINDS, SHAPE_POS, SHAPE_HOLDOUT, shapeText, shapeMask, shapeImage, allShapeCombos, drawShapePairs, drawShapeHoldout, measureShapeImage, judgeShapeImage, pairCaptions, parseCaptionTable, ABILITIES, METHODS, MOE_NOTE, MOE_CPU_NOTE, FORMAT_LABEL, FORMAT_FLOW, formatFor, planGuided, summaryLine, buildRecord, sampleRecords, toJsonl, validateJsonl, previewSegments };
 });

@@ -92,6 +92,8 @@ def dit_forward(P, xt, t, cfg, tok=None):
     h = h + c.reshape(1, d)
     for l in range(cfg["L"]):
         B = P["b%d" % l]
+        if cfg.get("cEvery") and l > 0:
+            h = h + c.reshape(1, d)   # 實驗用：每個區塊前再加一次時間＋條件向量
         n1 = rms(h, B["g1"])
         q = (n1 @ B["Wq"]).reshape(N, H, hd).permute(1, 0, 2)
         k = (n1 @ B["Wk"]).reshape(N, H, hd).permute(1, 0, 2)
@@ -249,7 +251,7 @@ def run(job):
             out["grads"] = {k: (v.grad if v.grad is not None else torch.zeros_like(v)).reshape(-1).tolist() for k, v in L.items()}   # 空條件那一步沒用到嵌入表，梯度視為零
         emit(out)
         with torch.no_grad():
-            adam_step(L, opt_state, lr, s + 1, job.get("opt", "sgd"))
+            adam_step(L, opt_state, float(it.get("lr", lr)), s + 1, job.get("opt", "sgd"))
     if job.get("sample"):
         smp = job["sample"]
         betas = betas_linear(int(job.get("T", 100)))

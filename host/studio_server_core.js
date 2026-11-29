@@ -640,7 +640,9 @@
                 // cudaweb 在渲染行程跑（h.llmFullGpu 提供 nn、device、extend）；cpu-py 交給主行程的 llm_full_cpu.py（job.diffusion）。
                 if (P.indexOf('/api/diffusion/') === 0) {
                     const DF = S.diffusion || (S.diffusion = { state: 'idle', backend: null, name: null, records: [], error: null, jobId: null, run: null });
-                    const MAXTOK = 24, MAXSTEPS = 3000, GUIDE_DEF = 3;
+                    const MAXTOK = 32, MAXSTEPS = 12000, GUIDE_DEF = 3, MAXIMG = 128;
+                    // 依圖的邊長挑模型大小（可用 body.model 覆寫 d、L、heads、patch）：8 邊長用小的；16 以上用大一點的（實測見 docs）
+                    const modelFor = (size) => size <= 8 ? { d: 16, F: 32, heads: 2, L: 2, patch: 2 } : { d: 64, F: 128, heads: 4, L: 3, patch: 2 };
                     // 取樣結果整理成 { n, H, W, C, ddimSteps, finite, guidance, groups:[{caption, images}], images（第一組，相容舊畫面） }
                     const normSamples = (smp, caps) => {
                         const groups = Array.isArray(smp.groups) && smp.groups.length ? smp.groups.map((g, i) => ({ caption: (caps && caps[i]) || '', images: g.images || [] })) : [{ caption: '', images: smp.images || [] }];
@@ -666,15 +668,23 @@
                             guidance = body.guidance == null ? GUIDE_DEF : Number(body.guidance); if (!Number.isFinite(guidance) || guidance < 0 || guidance > 20) throw new Error('guidance 必須是 0 到 20 的數字');
                             const opt = body.opt === 'sgd' ? 'sgd' : 'adam', lr = body.lr != null ? Number(body.lr) : (opt === 'sgd' ? 0.05 : 0.01);
                             if (!Number.isFinite(lr) || lr <= 0) throw new Error('lr 必須是正數');
-                            const cfg = { H: 8, W: 8, C: 1, patch: 2, d: 16, F: 32, heads: 2, L: 2, T: 100 };
+                            let cfg = { H: 8, W: 8, C: 1, patch: 2, d: 16, F: 32, heads: 2, L: 2, T: 100 };
                             const betas = DCo.betasLinear(cfg.T, 1e-4, 0.02), abar = DCo.alphaBars(betas);
                             const seeds = Array.isArray(body.seeds) && body.seeds.length ? body.seeds.map((x) => Number(x)) : Array.from({ length: steps }, (_, i) => i + 1);
                             if (seeds.some((x) => !Number.isInteger(x) || x < 0)) throw new Error('seeds 必須是非負整數');
                             // 資料來源二選一：images（每張 H×W 灰階或 H×W×3 彩色，值 -0.5 到 0.5，最多 64 張；可再帶 texts：每張一句描述）或 seeds（合成灰階圖樣）
                             let imgs = null, caps = null;
                             if (Array.isArray(body.images) && body.images.length) {
-                                if (body.images.length > 64) throw new Error('images 最多 64 張');
-                                cfg.C = body.images[0] && body.images[0].length === cfg.H * cfg.W * 3 ? 3 : 1;
+                                if (body.images.length > MAXIMG) throw new Error('images 最多 ' + MAXIMG + ' 張');
+                                // 邊長：body.size，沒給就從第一張圖的長度推（彩色 size×size×3、灰階 size×size）；只收 8、16、32
+                                const len0 = body.images[0] && body.images[0].length, sizeOf = (c) => Math.round(Math.sqrt(len0 / c));
+                                let size = body.size != null ? parseInt(body.size, 10) : ([8, 16, 32].find((z) => len0 === z * z * 3 || len0 === z * z) || 8);
+                                if ([8, 16, 32].indexOf(size) < 0) throw new Error('size 只能是 8、16 或 32');
+                                const md = Object.assign(modelFor(size), body.model && typeof body.model === 'object' ? body.model : {});
+                                md.F = body.model && body.model.F ? body.model.F : md.d * 2;
+                                cfg = Object.assign({ H: size, W: size, C: 1, T: 100 }, md);
+                                if (size % cfg.patch || cfg.d % cfg.heads || cfg.d > 128 || cfg.L > 6) throw new Error('model 設定不合理（邊長要能被 patch 整除、d 要能被 heads 整除、d ≤ 128、L ≤ 6）');
+                                cfg.C = len0 === cfg.H * cfg.W * 3 ? 3 : 1;
                                 const want = cfg.H * cfg.W * cfg.C;
                                 imgs = body.images.map((a) => { if (!Array.isArray(a) || a.length !== want || a.some((v) => !Number.isFinite(Number(v)))) throw new Error('images 每張必須是 ' + want + ' 個數字（' + cfg.H + '×' + cfg.W + (cfg.C === 3 ? '×3 彩色' : ' 灰階') + '，-0.5 到 0.5；同一批要一致）'); return Float64Array.from(a, (v) => Math.max(-0.5, Math.min(0.5, Number(v)))); });
                                 dataKind = 'images';
@@ -740,19 +750,22 @@
                     // 訓練後輸入一句話取樣：text 空白＝不用文字；模型沒用文字訓練時，文字被忽略並說明（退回無條件）
                     if (method === 'POST' && P === '/api/diffusion/sample') {
                         if (DF.state !== 'done' || !DF.cfg) return bad(409, '還沒有訓練好的模型：請先完成一次畫圖訓練');
-                        const text = String(body.text == null ? '' : body.text).trim();
+                        const textsIn = Array.isArray(body.texts) ? body.texts.slice(0, 16).map((x) => String(x == null ? '' : x).trim()) : null;
+                        const text = textsIn ? textsIn[0] || '' : String(body.text == null ? '' : body.text).trim();
                         const w = body.guidance == null ? GUIDE_DEF : Number(body.guidance); if (!Number.isFinite(w) || w < 0 || w > 20) return bad(400, 'guidance 必須是 0 到 20 的數字');
                         const n = Math.max(1, Math.min(8, parseInt(body.n, 10) || 4)), seed = Number.isInteger(Number(body.seed)) ? Math.max(0, Number(body.seed)) : 3;
                         const useText = !!(DF.cfg.textCond && text), tok = useText ? DCo.encodeText(text, MAXTOK) : null;
+                        // texts（多句）：每句各畫 n 張，一次取樣；空字串那句是不依文字
+                        const promptList = textsIn ? textsIn.map((x) => (DF.cfg.textCond && x) ? DCo.encodeText(x, MAXTOK) : []) : (tok ? [tok] : null);
                         let groups;
                         if (DF.backend === 'cudaweb') {
                             const G = h.llmFullGpu ? await h.llmFullGpu() : null;
                             if (!G || !G.device || !DF.P) return bad(409, 'cudaweb 取樣不可用：' + ((G && G.reason) || '訓練後的權重已不在記憶體'));
-                            try { groups = (await DDv.ditSampleDevice({ nn: G.nn, device: G.device, cfg: DF.cfg, P: DF.P, T: DF.cfg.T, steps: 10, n: n, seed: seed, guidance: w, prompts: tok ? [tok] : null, extend: G.extend })).groups; } catch (e) { return bad(500, '取樣失敗：' + String((e && e.message) || e)); }
+                            try { groups = (await DDv.ditSampleDevice({ nn: G.nn, device: G.device, cfg: DF.cfg, P: DF.P, T: DF.cfg.T, steps: 10, n: n, seed: seed, guidance: w, prompts: promptList, extend: G.extend })).groups; } catch (e) { return bad(500, '取樣失敗：' + String((e && e.message) || e)); }
                         } else {
                             if (!DF.weights) return bad(409, 'cpu-py 取樣不可用：訓練後的權重還沒送回來');
                             if (!h.desktop) return bad(400, NOT_DESKTOP);
-                            const st = await callHost('studio_llmfull_start', { name: String(DF.name) + '-s', job: { diffusion: { cfg: DF.cfg, lr: 0.01, items: [], init: DF.weights, dtype: 'float32', sample: { k: 10, n: n, seed: seed, guidance: w, prompts: tok ? [tok] : null }, T: DF.cfg.T }, steps: 0, cfg: DF.cfg, lr: 0.01, wd: 0, clip: 1, seed: 7 }, rows: [], masks: null, initB64: null, resumeJobId: null }, 60000);
+                            const st = await callHost('studio_llmfull_start', { name: String(DF.name) + '-s', job: { diffusion: { cfg: DF.cfg, lr: 0.01, items: [], init: DF.weights, dtype: 'float32', sample: { k: 10, n: n, seed: seed, guidance: w, prompts: promptList }, T: DF.cfg.T }, steps: 0, cfg: DF.cfg, lr: 0.01, wd: 0, clip: 1, seed: 7 }, rows: [], masks: null, initB64: null, resumeJobId: null }, 60000);
                             if (st.ok === false) return bad(409, st.error);
                             let stt = null;
                             for (let i = 0; i < 400; i++) { await new Promise((res) => setTimeout(res, 300)); stt = await callHost('studio_llmfull_status', { jobId: st.jobId }, 20000); if (stt.ok === false || stt.state !== 'running') break; }
@@ -760,7 +773,7 @@
                             groups = Array.isArray(stt.samples.groups) ? stt.samples.groups : [{ images: stt.samples.images || [] }];
                         }
                         const rnd4 = (a) => a.map((v) => Math.round(v * 10000) / 10000);
-                        return ok({ images: groups[0].images.map(rnd4), H: DF.cfg.H, W: DF.cfg.W, C: DF.cfg.C || 1, guidance: w, n: n, seed: seed, text: text, textUsed: useText, textCond: !!DF.cfg.textCond, backend: DF.backend, note: !DF.cfg.textCond && text ? '這次訓練的資料沒有文字，所以文字被忽略，畫的是不依文字的圖。' : null });
+                        return ok({ groups: textsIn ? groups.map((g, i) => ({ text: textsIn[i], images: g.images.map(rnd4) })) : undefined, images: groups[0].images.map(rnd4), H: DF.cfg.H, W: DF.cfg.W, C: DF.cfg.C || 1, guidance: w, n: n, seed: seed, text: text, textUsed: useText, textCond: !!DF.cfg.textCond, backend: DF.backend, note: !DF.cfg.textCond && text ? '這次訓練的資料沒有文字，所以文字被忽略，畫的是不依文字的圖。' : null });
                     }
                     return bad(404, '沒有這個擴散路由');
                 }
