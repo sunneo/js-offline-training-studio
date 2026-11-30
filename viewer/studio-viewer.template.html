@@ -747,6 +747,9 @@ function guidedEntryPanel(){
   function steps(){return [{n:1,t:'主題'},{n:2,t:'方向'},{n:3,t:'資料'},{n:4,t:'開始'}]}
   function skip2(){return S.topic==='vlm'}
   function go(n){S.step=n;draw()}
+  /* AI 助理填表單的入口（只填，不開始）：把主題、能力與訓練方式選好，回到資料步驟；伺服器能力也開放給助理讀取。 */
+  window.FaGuidedApply=function(sel){S.topic=sel.topic;S.ab={};(sel.abilities||[]).forEach(function(a){S.ab[a]=true});S.moe=false;S.method=(sel.methods&&sel.methods[0])||'sft';go(3)};
+  window.FaGuidedCaps=function(){return S.caps};
   function next(){go(S.step===1&&skip2()?3:S.step+1)}
   function prev(){go(S.step===3&&skip2()?1:S.step-1)}
   function dataCount(){if(S.topic==='draw')return {count:drawData().n,errors:[]};return G.validateJsonl(S.text,plan().format)}
@@ -1120,7 +1123,87 @@ function buildMore(){var m=h('div',{id:'more',role:'menu','aria-label':'更多�
  m.addEventListener('keydown',function(e){var bs=Array.prototype.slice.call(m.querySelectorAll('button')),i=bs.indexOf(document.activeElement);if(e.key==='ArrowDown'){e.preventDefault();bs[(i+1)%bs.length].focus()}else if(e.key==='ArrowUp'){e.preventDefault();bs[(i-1+bs.length)%bs.length].focus()}})}
 /* 只有登錄表真的沒接上才提示（小字，不佔整條橫幅） */
 function homeHint(){var el=$('#gdHint');if(!el)return;var bad=MT_MISSING||!MTYPES.length;el.style.display=bad?'':'none';el.textContent=bad?'提示：模型類型登錄表沒有接上，「進階模式」只能用既有的訓練；請重新整理工作室。':''}
-function initHome(){buildMore();$('#bHome').onclick=function(){setView('guided')};var hm=$('#home');hm.appendChild(guidedEntryPanel());hm.appendChild(h('div',{id:'gdHint','class':'gd-hint',role:'status'}));homeHint();setView('guided')}
+/* AI 助理（引導入口下方的對話框，預設收合）：選檔案或資料夾 → 側寫 → 助理提議 → 按「確認」才把引導入口填好（不開始訓練）。
+   核心在 core/guided_assistant.js（window.FaGuideAssistant）。AI 是注入點 window.FaGuideAskAI(prompt)：沒有這個函式就用規則判斷並明說。
+   線上模式要勾「同意送出」才會呼叫 AI，送出前先顯示「將送出的內容」。大檔不整個讀：文字檔只讀前 8 KB，圖片只量尺寸。 */
+function assistantPanel(){
+  var TITLE='AI 助理（說你要什麼，我幫你填引導入口）';
+  var box=h('div',{'class':'gd gd-ai',id:'gdAI'});
+  var tog=h('button',{type:'button',id:'gdAIToggle','aria-expanded':'false','aria-controls':'gdAIBody',text:TITLE+' ▸'});
+  var body=h('div',{id:'gdAIBody',style:'display:none'});
+  box.appendChild(tog);box.appendChild(body);
+  tog.onclick=function(){var open=body.style.display==='none';body.style.display=open?'':'none';tog.setAttribute('aria-expanded',String(open));tog.textContent=TITLE+(open?' ▾':' ▸')};
+  var CA=window.FaGuideAssistant;
+  if(!CA){body.appendChild(h('div',{'class':'warn',text:'助理核心未載入（建置缺少 core/guided_assistant.js 與 core/data_profile.js），AI 助理暫時不能用。'}));return box}
+  var AI={files:[],state:null,busy:false,fresh:false};
+  var pick=h('input',{type:'file',multiple:true,id:'gdAIFiles','aria-label':'選擇檔案'});
+  var pickDir=h('input',{type:'file',webkitdirectory:true,id:'gdAIDir','aria-label':'選擇資料夾'});
+  var rOff=h('input',{type:'radio',name:'gdAIMode',id:'gdAIOff',value:'offline'});rOff.checked=true;
+  var rOn=h('input',{type:'radio',name:'gdAIMode',id:'gdAIOn',value:'online'});
+  var prev=h('pre',{id:'gdAIPreview',style:'display:none;white-space:pre-wrap;font-size:12px;max-height:160px;overflow:auto;border:1px solid #888;padding:6px'});
+  var consent=h('input',{type:'checkbox',id:'gdAIConsent'});
+  var consentRow=h('label',{id:'gdAIConsentRow',style:'display:none'},[consent,h('span',{text:' 同意送出上面「將送出的內容」（只送這些）'})]);
+  var txt=h('textarea',{id:'gdAIText',rows:'2','aria-label':'你想做什麼',placeholder:'例如：我有這個資料，我希望拿來訓練，幫我達成'});
+  var sendBtn=h('button',{type:'button',id:'gdAISend',text:'送出（請助理判斷）',onclick:function(){go(txt.value)}});
+  var okBtn=h('button',{type:'button',id:'gdAIOk',style:'display:none',text:'確認',onclick:function(){go('好')}});
+  var noBtn=h('button',{type:'button',id:'gdAINo',style:'display:none',text:'換一個',onclick:function(){go('換一個')}});
+  var log=h('div',{id:'gdAILog',role:'status','aria-live':'polite',style:'margin-top:6px;font-size:13px'});
+  body.appendChild(h('div',{'class':'gd-note',text:'助理只會把引導入口填好，等你確認；不會自動開始訓練。'}));
+  body.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'資料：'}),pick,h('span',{text:' 或 '}),pickDir]));
+  body.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'送出方式：'}),h('label',{'for':'gdAIOff'},[rOff,h('span',{text:' 離線（資料不離開本機）'})]),h('label',{'for':'gdAIOn'},[rOn,h('span',{text:' 線上（送給線上 AI）'})])]));
+  body.appendChild(prev);body.appendChild(consentRow);body.appendChild(txt);body.appendChild(sendBtn);
+  body.appendChild(h('div',{},[okBtn,noBtn]));body.appendChild(log);
+  function say(t){log.appendChild(h('div',{text:String(t)}));while(log.childNodes.length>14)log.removeChild(log.firstChild)}
+  function setButtons(on){okBtn.style.display=on?'':'none';noBtn.style.display=on?'':'none'}
+  function refreshPreview(){
+    if(!(rOn.checked&&AI.files.length)){prev.style.display='none';consentRow.style.display='none';return}
+    var p=CA.previewFor(AI.files,'online');prev.textContent=p.notice+'\n\n'+p.text;prev.style.display='';consentRow.style.display='';
+  }
+  rOff.onchange=refreshPreview;rOn.onchange=refreshPreview;
+  function blobText(b){return b.text?b.text():new Promise(function(res,rej){var r=new FileReader();r.onload=function(){res(String(r.result))};r.onerror=function(){rej(r.error)};r.readAsText(b)})}
+  function imgSize(f){return new Promise(function(res){var u=URL.createObjectURL(f),im=new Image();im.onload=function(){res({width:im.naturalWidth,height:im.naturalHeight});URL.revokeObjectURL(u)};im.onerror=function(){res({});URL.revokeObjectURL(u)};im.src=u})}
+  function readOne(f){
+    var name=f.webkitRelativePath||f.name,base={name:name,size:f.size};
+    if(/^image\//.test(f.type)||/\.(png|jpe?g|gif|webp|bmp)$/i.test(name))return imgSize(f).then(function(d){return Object.assign(base,d)});
+    return blobText(f.slice(0,8192)).then(function(t){
+      /* 只讀了前一段：截到最後一個換行，避免切斷的字元被誤判為不是正確的文字編碼 */
+      if(f.size>8192){var k=t.lastIndexOf('\n');t=k>=0?t.slice(0,k+1):t}
+      base.headText=t;return base;
+    },function(){return base});
+  }
+  function readFiles(fl){
+    var arr=Array.prototype.slice.call(fl||[]),over=arr.length>200;arr=arr.slice(0,200);
+    AI.state=null;setButtons(false);
+    return Promise.all(arr.map(readOne)).then(function(out){
+      AI.files=out;AI.fresh=out.length>0;
+      say('已讀取 '+out.length+' 個檔案（文字檔只讀前 8 KB，圖片只量尺寸）'+(over?'；超過 200 個，只取前 200 個':'')+'。');
+      refreshPreview();
+    });
+  }
+  pick.onchange=function(){readFiles(pick.files)};
+  pickDir.onchange=function(){readFiles(pickDir.files)};
+  async function go(text){
+    if(AI.busy)return;AI.busy=true;sendBtn.disabled=true;
+    try{
+      var online=rOn.checked,fn=window.FaGuideAskAI,askAI=null;
+      if(online&&!consent.checked)say('還沒勾「同意送出」，這次不呼叫線上 AI，改用規則判斷。');
+      else if(typeof fn!=='function')say('沒有接上 AI，用規則判斷。');
+      else askAI=fn;
+      var caps=(window.FaGuidedCaps&&window.FaGuidedCaps())||null;
+      var r=await CA.assistantTurn({userText:text,files:AI.fresh?AI.files:null,caps:caps,askAI:askAI,state:AI.fresh?null:AI.state});
+      AI.fresh=false;AI.state=r.state;
+      (r.tried||[]).forEach(function(t){say('AI 第 '+t.attempt+' 次：'+t.status+(t.reason?'（'+t.reason+'）':'')+(t.letter?'，選 '+t.letter:''))});
+      say(r.message);
+      if(r.missing)say('缺：'+r.missing);
+      if(r.apply){if(typeof window.FaGuidedApply==='function')window.FaGuidedApply(r.apply.sel);AI.state=null;say('引導入口已選好，請接著選資料並按開始。')}
+      setButtons(!!r.proposal);
+    }catch(e){say('助理出錯：'+((e&&e.message)||e));setButtons(false)}
+    finally{AI.busy=false;sendBtn.disabled=false}
+  }
+  say('請選檔案或資料夾，或直接說你要做什麼。');
+  return box;
+}
+function initHome(){buildMore();$('#bHome').onclick=function(){setView('guided')};var hm=$('#home');hm.appendChild(guidedEntryPanel());hm.appendChild(assistantPanel());hm.appendChild(h('div',{id:'gdHint','class':'gd-hint',role:'status'}));homeHint();setView('guided')}
 // ===== 啟動 =====
 try{var ws=new WebSocket('ws://mock.local/ws');ws.onmessage=function(ev){try{var m=JSON.parse(ev.data);if(m.type==='asset_changed')refresh('assets');if(m.type==='log')refresh('log')}catch(_){}}}catch(e){}
 (async function(){try{INFO=await api('GET','/api/info');$('#mode').textContent=INFO.desktop?'桌面版':(INFO.webTrain?'網頁版（頁內處理器訓練，較慢；可匯出入）':'網頁版（不能訓練，可匯出入）');$('#mode').className='badge '+(INFO.desktop?'ok':'wn')}catch(e){$('#mode').textContent='無法連線'}
