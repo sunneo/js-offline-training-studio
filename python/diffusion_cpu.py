@@ -15,10 +15,13 @@ init（扁平權重，見 core/diffusion_core.js 的 ditInit）、sample{k, n, s
 """
 import json
 import math
+import os
 import sys
 
 import torch
 import torch.nn.functional as F
+
+import diffusion_ckpt as DCK  # 檢查點（續訓）：格式與語言模型 fa-ckpt 相同，見 diffusion_ckpt.py
 
 EPS = 1e-6
 
@@ -535,7 +538,44 @@ def run(job):
         n_steps = len(items) // B
         def _chunk(s):
             return items[s * B:(s + 1) * B]
-    for s in range(n_steps):
+    # 檢查點與續訓（只支援 src＋jsonl 路徑：資料游標才有意義）
+    src_mode = bool(job.get("src")) and not job.get("gen")
+    ck_root = job.get("ckpt_dir")
+    resume = job.get("resume")          # {"dir": 檢查點資料夾或根目錄, "more": 再訓的步數}
+    s0 = 0
+    ckpt_at = set(int(x) for x in (job.get("ckpt_at") or []))
+    fp_hash = fp_fields = None
+    if src_mode and (ck_root or resume):
+        if not job["src"].get("dataJsonl"):
+            raise ValueError("檢查點與續訓需要 jsonl 資料（src.dataJsonl）")
+        fp_hash, fp_fields = DCK.fingerprint(job, cfg)
+    def _cursor():
+        p = job["src"]["dataJsonl"]
+        nb = os.path.getsize(p)
+        return {"k": int(src_gen.k), "rs": int(src_gen.rs), "lines": len(src_gen.pages), "prefix_bytes": nb, "prefix_sha": DCK.prefix_sha(p, nb)}
+    if resume:
+        if not src_mode:
+            raise ValueError("續訓只支援 src＋jsonl 路徑（items 路徑沒有資料游標）")
+        dirp = resume["dir"]
+        if not DCK.is_complete(dirp):
+            dirp = DCK.latest_complete(dirp)
+        if dirp is None:
+            raise ValueError("找不到完整的檢查點：" + str(resume["dir"]))
+        ck, pp, pm, pv = DCK.load_ckpt(dirp, fp_hash, fp_fields)
+        cur = ck["cursor"]
+        p = job["src"]["dataJsonl"]
+        if os.path.getsize(p) < int(cur["prefix_bytes"]) or DCK.prefix_sha(p, int(cur["prefix_bytes"])) != cur["prefix_sha"]:
+            raise ValueError("資料拒絕續訓：檢查點記錄的前 %d 位元組與目前的 jsonl 不符（檔案被改過或刪行）" % int(cur["prefix_bytes"]))
+        with torch.no_grad():
+            for name, t_ in L.items():
+                t_.copy_(pp[name].to(t_.dtype).reshape(t_.shape))
+        opt_state = {name: (pm[name].to(dt).reshape(L[name].shape).clone(), pv[name].to(dt).reshape(L[name].shape).clone()) for name in L}
+        src_gen.k = int(cur["k"]); src_gen.rs = int(cur["rs"])
+        s0 = int(ck["step"])
+        n_steps = s0 + int(resume["more"])
+        emit({"event": "resume", "from": dirp, "step": s0, "target": n_steps, "k": src_gen.k, "lines": len(src_gen.pages), "appended": len(src_gen.pages) - int(cur["lines"])})
+    every = max(1, n_steps // 10) if (src_mode and ck_root) else 0   # 每 10% 的目標步數存一份自動檢查點（依比例，不寫死）
+    for s in range(s0, n_steps):
         chunk = _chunk(s)
         for t_ in L.values():
             t_.grad = None
@@ -570,6 +610,19 @@ def run(job):
         emit(out)
         with torch.no_grad():
             adam_step(L, opt_state, float(chunk[0].get("lr", lr)), s + 1, job.get("opt", "sgd"))
+        g_ = s + 1
+        if ck_root and src_mode and (g_ % every == 0 or g_ in ckpt_at or g_ == n_steps):
+            if g_ == n_steps:
+                tag = "fin_%08d" % g_
+            elif g_ in ckpt_at:
+                tag = "fix_%08d" % g_
+            else:
+                tag = "auto_%08d" % g_
+            os.makedirs(ck_root, exist_ok=True)
+            with torch.no_grad():
+                pth = DCK.save_ckpt(ck_root, tag, L, opt_state, g_, _cursor(), fp_hash, fp_fields)
+            emit({"event": "ckpt", "step": g_, "dir": pth})
+            DCK.retain_auto(ck_root, keep=2)
     if job.get("sample"):
         smp = job["sample"]
         betas = job_betas(job)

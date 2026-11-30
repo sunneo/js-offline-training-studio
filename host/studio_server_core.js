@@ -648,6 +648,11 @@
                         const groups = Array.isArray(smp.groups) && smp.groups.length ? smp.groups.map((g, i) => ({ caption: (caps && caps[i]) || '', images: g.images || [] })) : [{ caption: '', images: smp.images || [] }];
                         return { n: smp.n, H: smp.H, W: smp.W, C: smp.C || 1, ddimSteps: smp.k, finite: smp.finite, guidance: smp.guidance == null ? null : smp.guidance, groups, images: groups[0].images };
                     };
+                    if (method === 'GET' && P === '/api/diffusion/checkpoints') {
+                        if (!h.desktop) return bad(400, NOT_DESKTOP);
+                        const r = await callHost('studio_diffusion_ckpts', {}, 20000);
+                        return ok(r && r.ok !== false ? r : { runs: [], error: r && r.error });
+                    }
                     if (method === 'GET' && P === '/api/diffusion/status') {
                         if (DF.backend === 'cpu-py' && DF.jobId && DF.state === 'running') {
                             const r = await callHost('studio_llmfull_status', { jobId: DF.jobId }, 20000);
@@ -661,7 +666,7 @@
                         const name = String(body.name || ''); if (!name || !Asset.safeName(name)) return bad(400, '請先填一個合法的名稱（不可含斜線或 ..）');
                         const backend = String(body.backend || 'cudaweb');
                         if (backend !== 'cudaweb' && backend !== 'cpu-py') return bad(400, '未知的後端：' + backend + '（可選 cudaweb、cpu-py）');
-                        let spec, sampleN = 4, trainImages = null, dataKind = 'seeds', captions = null, promptToks = null, promptCaps = null, guidance = GUIDE_DEF, textCond = false;
+                        let spec, sampleN = 4, resumeFrom = null, resumeMore = 0, ckptAt = [], trainImages = null, dataKind = 'seeds', captions = null, promptToks = null, promptCaps = null, guidance = GUIDE_DEF, textCond = false;
                         try {
                             const steps = Math.max(1, Math.min(MAXSTEPS, parseInt(body.steps, 10) || 2));
                             sampleN = Math.max(1, Math.min(8, parseInt(body.sampleK, 10) || 4));
@@ -713,6 +718,9 @@
                             spec = { cfg: cfg, lr: lr, opt: opt, itemGen: itemGen, srcJob: srcJob, init: initW, steps: steps };
                         } catch (e) { return bad(400, String((e && e.message) || e)); }
                         const reset = () => { DF.records = []; DF.error = null; DF.samples = null; DF.trainImages = trainImages; DF.dataKind = dataKind; DF.textCond = textCond; DF.captions = captions; DF.promptCaptions = promptCaps; DF.cfg = spec.cfg; DF.P = null; DF.weights = null; DF.guidance = guidance; };
+                        if (body.resumeFrom) { resumeFrom = String(body.resumeFrom); resumeMore = parseInt(body.more, 10) || 0; if (resumeMore <= 0) return bad(400, '續訓要再訓練的步數 more 必須是正整數'); }
+                        if (Array.isArray(body.ckptAt)) ckptAt = body.ckptAt.map((x) => parseInt(x, 10)).filter((x) => x > 0);
+                        if (backend === 'cudaweb' && (resumeFrom || ckptAt.length)) return bad(409, '顯示卡端的存檔與續訓還沒完成（缺口），請改用 cpu-py');
                         if (backend === 'cudaweb') {
                             if (spec.cfg.cEvery) return bad(409, '每區塊加條件（cEvery）目前只在處理器端（cpu-py）實作，顯示卡端還沒有，請改用 cpu-py');
                             const G = h.llmFullGpu ? await h.llmFullGpu() : null;
@@ -739,11 +747,11 @@
                         }
                         // cpu-py：工作檔交給主行程（llm_full_cpu.py 的 diffusion 區塊）；訓練後送出權重，之後的取樣（/api/diffusion/sample）從它開始
                         if (!h.desktop) return bad(400, NOT_DESKTOP);
-                        const r = await callHost('studio_llmfull_start', { name, job: { diffusion: { cfg: spec.cfg, lr: spec.lr, opt: spec.opt, items: [], src: spec.srcJob, init: spec.init, dtype: 'float32', sample: { k: 10, n: sampleN, seed: 3, guidance: guidance, prompts: promptToks }, emit_weights: true, T: spec.cfg.T }, steps: spec.steps, cfg: spec.cfg, lr: spec.lr, wd: 0, clip: 1, seed: 7 }, rows: [], masks: null, initB64: null, resumeJobId: null }, 60000);
+                        const r = await callHost('studio_llmfull_start', { name, job: { diffusion: { cfg: spec.cfg, lr: spec.lr, opt: spec.opt, items: [], src: spec.srcJob, init: spec.init, dtype: 'float32', sample: { k: 10, n: sampleN, seed: 3, guidance: guidance, prompts: promptToks }, emit_weights: true, T: spec.cfg.T, ckpt_at: ckptAt }, steps: spec.steps, cfg: spec.cfg, lr: spec.lr, wd: 0, clip: 1, seed: 7 }, rows: [], masks: null, initB64: null, resumeJobId: null, diffusionResumeFrom: resumeFrom, diffusionMore: resumeMore }, 60000);
                         if (r.ok === false) return bad(409, r.error);
-                        DF.state = 'running'; DF.backend = 'cpu-py'; DF.name = name; DF.jobId = r.jobId; reset();
-                        log('擴散（cpu-py）開始：' + name + '，' + spec.steps + ' 步' + (textCond ? '，有文字條件' : ''));
-                        return ok({ started: true, backend: 'cpu-py', jobId: r.jobId, steps: spec.steps, textCond: textCond });
+                        DF.state = 'running'; DF.backend = 'cpu-py'; DF.name = name; DF.jobId = r.jobId; DF.ckptDir = r.ckptDir || null; reset();
+                        log('擴散（cpu-py）開始：' + name + '，' + (resumeFrom ? '從檢查點續訓再 ' + resumeMore + ' 步' : spec.steps + ' 步') + (textCond ? '，有文字條件' : ''));
+                        return ok({ started: true, backend: 'cpu-py', jobId: r.jobId, steps: spec.steps, textCond: textCond, ckptDir: r.ckptDir || null, resumeFrom: resumeFrom, resumeMore: resumeMore });
                     }
                     // 訓練後輸入一句話取樣：text 空白＝不用文字；模型沒用文字訓練時，文字被忽略並說明（退回無條件）
                     if (method === 'POST' && P === '/api/diffusion/sample') {

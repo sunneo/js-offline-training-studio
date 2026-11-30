@@ -366,6 +366,28 @@ function createStudioHost(d) {
       if (prev.state !== 'done' || !prev.ckpt || !prev.ckpt.dir) return { ok: false, error: '上一個 cpu-py 作業還沒有完成並存出檢查點（狀態：' + prev.state + '）' };
       resumeDir = prev.ckpt.dir;
     }
+    // 擴散（P7）：影像資料一律寫成 jsonl（每行 {img,cap}），工作檔只放路徑；每次作業有自己的檢查點資料夾；續訓指向之前某次作業的資料夾
+    let diffCkptDir = null;
+    if (p.job && p.job.diffusion && p.job.diffusion.src) {
+      const dd = p.job.diffusion;
+      diffCkptDir = jf('diffusion-ckpt/' + name + '-' + now());
+      try { fs.mkdirSync(diffCkptDir, { recursive: true }); } catch (e) { return { ok: false, error: '無法建立檢查點資料夾：' + String(e.message || e) }; }
+      if (Array.isArray(dd.src.imgs) && dd.src.imgs.length) {
+        const dataPath = P.join(diffCkptDir, 'data.jsonl');
+        const caps = Array.isArray(dd.src.caps) ? dd.src.caps : [];
+        fs.writeFileSync(dataPath, dd.src.imgs.map((im, i) => JSON.stringify({ img: im, cap: caps[i] == null ? '' : String(caps[i]) })).join('\n') + '\n');
+        const restSrc = Object.assign({}, dd.src); delete restSrc.imgs; delete restSrc.caps;
+        dd.src = Object.assign(restSrc, { dataJsonl: dataPath });
+      }
+      dd.ckpt_dir = diffCkptDir;
+      if (p.diffusionResumeFrom) {
+        const from = P.resolve(String(p.diffusionResumeFrom));
+        const base = P.resolve(jf('diffusion-ckpt'));
+        if (from.indexOf(base + P.sep) !== 0 || !exists(from)) return { ok: false, error: '續訓來源必須是本機之前的擴散作業資料夾（' + base + ' 底下）：' + p.diffusionResumeFrom };
+        dd.resume = { dir: from, more: parseInt(p.diffusionMore, 10) || 0 };
+        if (dd.resume.more <= 0) return { ok: false, error: '續訓要再訓練的步數必須是正整數' };
+      }
+    }
     const job = Object.assign({}, p.job, extra, { rows_file: rowsPath, init_file: initPath, out_dir: outDir, resume_dir: resumeDir });
     const jobPath = P.join(dir, 'job.json'); fs.writeFileSync(jobPath, JSON.stringify(job));
     const hWrote = Date.now();
@@ -379,7 +401,7 @@ function createStudioHost(d) {
     child.stderr.on('data', (d) => { J.stderr = (J.stderr + String(d)).slice(-2000); });
     child.on('exit', (code) => { if (J.state === 'stopped') return; if (code === 0 && J.ckpt) J.state = 'done'; else { J.state = 'error'; J.error = (code === 0 ? '沒有收到完成事件' : '退出碼 ' + code) + '：' + J.stderr.slice(-600); } });
     child.on('error', (e) => { J.state = 'error'; J.error = '無法啟動 Python：' + String(e.message || e); });
-    return { ok: true, jobId: id, dir, python: py, timing: { hostWriteMs: hWrote - hT0, hostPyMs: hPy - hWrote, hostTotalMs: Date.now() - hT0 } };
+    return { ok: true, jobId: id, dir, python: py, ckptDir: diffCkptDir, timing: { hostWriteMs: hWrote - hT0, hostPyMs: hPy - hWrote, hostTotalMs: Date.now() - hT0 } };
   }
   function llmFullStatus(p) {
     const J = llmFullJobs.get(String((p && p.jobId) || ''));
@@ -540,6 +562,24 @@ function createStudioHost(d) {
     async studio_ext_start(p) { return extStart(p || {}); },
     async studio_ext_status(p) { return extStatus(p || {}); },
     async studio_llmfull_start(p) { return llmFullStart(p || {}); },
+    // 擴散檢查點清單：每次作業一個資料夾，列出完整檢查點（有 ckpt.json）的步數與資料行數；殘檔（.tmp 或沒有 ckpt.json）不列
+    async studio_diffusion_ckpts() {
+      const base = jf('diffusion-ckpt'); const runs = [];
+      if (!exists(base)) return { ok: true, runs };
+      for (const run of fs.readdirSync(base)) {
+        const rd = P.join(base, run);
+        if (!fs.statSync(rd).isDirectory()) continue;
+        const checkpoints = [];
+        for (const c of fs.readdirSync(rd)) {
+          const cd = P.join(rd, c), cj = P.join(cd, 'ckpt.json');
+          if (c.endsWith('.tmp') || !fs.statSync(cd).isDirectory() || !exists(cj)) continue;
+          try { const ck = JSON.parse(fs.readFileSync(cj, 'utf8')); checkpoints.push({ dir: cd, tag: c, step: ck.step, kind: ck.kind, lines: ck.cursor ? ck.cursor.lines : null }); } catch (e) { /* 壞掉的 ckpt.json 不列 */ }
+        }
+        checkpoints.sort((a, b) => a.step - b.step);
+        runs.push({ run, dir: rd, trainedSteps: checkpoints.length ? checkpoints[checkpoints.length - 1].step : 0, checkpoints });
+      }
+      return { ok: true, runs };
+    },
     async studio_llmfull_status(p) { return llmFullStatus(p || {}); },
     // 協作的 cpu-py 資源（主行程持有工作者；渲染端每步經郵箱呼叫）。參數與梯度以 float64 小端序 base64 打包，依工作者回報的佈局順序。
     async studio_coop_cpu_open(p) {
