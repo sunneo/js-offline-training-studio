@@ -90,8 +90,9 @@ def prefix_sha(path, nbytes):
     return h.hexdigest()
 
 
-def save_ckpt(root, tag, L, opt_state, step, cursor, fp_hash, fp_fields):
-    """寫一個完整檢查點到 root/tag。tag 已存在就拒絕覆寫（每個檢查點名稱唯一）。"""
+def save_ckpt(root, tag, L, opt_state, step, cursor, fp_hash, fp_fields, opt_kind="sgd", lr=0.0, loss_tail=None):
+    """寫一個完整檢查點到 root/tag。tag 已存在就拒絕覆寫（每個檢查點名稱唯一）。
+    欄位對齊 core/checkpoint_core.js 的 makeCheckpoint／validateCkptJson：cursor、rng、optimizer、data_sha256、compat、produced_by。"""
     final = os.path.join(root, tag)
     tmp = final + ".tmp"
     if os.path.exists(final):
@@ -110,9 +111,18 @@ def save_ckpt(root, tag, L, opt_state, step, cursor, fp_hash, fp_fields):
             f.write(buf)
             f.flush()
             os.fsync(f.fileno())
+    lines = max(1, int(cursor.get("lines", 1)))
     ck = {
-        "format": FORMAT, "version": VERSION, "kind": KIND, "step": int(step), "cursor": cursor,
-        "fingerprint": fp_hash, "fingerprint_fields": fp_fields, "names": names,
+        "format": FORMAT, "version": VERSION, "kind": KIND, "step": int(step), "epoch": int(cursor["k"]) // lines,
+        "dtype": "float32", "cursor": cursor,
+        # 亂數：擴散的資料生成用 LCG（與 diffusion_core.trainItemGen 同式），快照寫 rs；algo 標 lcg，不冒充 pcg32
+        "rng": {"algo": "lcg", "rs": int(cursor["rs"])},
+        "optimizer": {"kind": opt_kind, "lr": float(lr), "step": int(step)},
+        "data_sha256": cursor["prefix_sha"],     # 資料前綴的雜湊（續訓時比對前 prefix_bytes 位元組）
+        "compat": fp_fields,                     # 相容欄位：超參數、形狀、旗標、預測目標、T 與 β、排程
+        "produced_by": {"backend": "cpu-py", "script": "diffusion_cpu.py"},
+        "loss_tail": [float(x) for x in (loss_tail or [])][-50:], "eval_check": None, "missing_files": [],
+        "fingerprint": fp_hash, "names": names,
         "sha256": {fn: sha256_bytes(buf) for fn, buf in files.items()},
     }
     with open(os.path.join(tmp, "ckpt.json"), "w", encoding="utf-8") as f:
@@ -152,8 +162,13 @@ def load_ckpt(dirp, fp_hash, fp_fields):
         ck = json.load(f)
     if ck.get("format") != FORMAT or ck.get("version") != VERSION or ck.get("kind") != KIND:
         raise ValueError("檢查點格式、版本或種類不合（要 %s v%d %s）" % (FORMAT, VERSION, KIND))
+    for k in ("step", "cursor", "rng", "optimizer", "data_sha256", "compat", "produced_by"):
+        if ck.get(k) is None:
+            raise ValueError("檢查點缺欄位 " + k)
+    if ck.get("rng", {}).get("algo") != "lcg":
+        raise ValueError("檢查點的亂數演算法不是 lcg（擴散資料生成的快照）")
     if ck.get("fingerprint") != fp_hash:
-        old = ck.get("fingerprint_fields") or {}
+        old = ck.get("compat") or {}
         diff = sorted(k for k in set(old) | set(fp_fields) if old.get(k) != fp_fields.get(k))
         raise ValueError("設定雜湊不符，拒絕續訓（不同的欄位：%s）。請改以新工作 fork，不要硬接。" % "、".join(diff))
     bufs = {}

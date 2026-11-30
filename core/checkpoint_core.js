@@ -97,7 +97,8 @@ function validateCkptJson(c) {
   else if (c.version !== VERSION) errs.push('version ' + c.version + ' 不是 ' + VERSION + '（舊版要先遷移，目前沒有遷移器）');
   ['step', 'cursor', 'rng', 'optimizer', 'data_sha256', 'compat', 'produced_by'].forEach((k) => { if (c && c[k] === undefined) errs.push('缺欄位 ' + k); });
   if (c && c.dtype !== 'float32') errs.push('dtype 必須是 float32');
-  if (c && c.rng && c.rng.algo !== 'pcg32') errs.push('rng.algo 必須是 pcg32');
+  // pcg32：語言模型的資料游標；lcg：擴散的資料生成（與 diffusion_core.trainItemGen 同式，快照為 rs）
+  if (c && c.rng && c.rng.algo !== 'pcg32' && c.rng.algo !== 'lcg') errs.push('rng.algo 必須是 pcg32 或 lcg');
   return { ok: errs.length === 0, errors: errs };
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);

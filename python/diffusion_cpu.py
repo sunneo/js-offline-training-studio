@@ -575,6 +575,7 @@ def run(job):
         n_steps = s0 + int(resume["more"])
         emit({"event": "resume", "from": dirp, "step": s0, "target": n_steps, "k": src_gen.k, "lines": len(src_gen.pages), "appended": len(src_gen.pages) - int(cur["lines"])})
     every = max(1, n_steps // 10) if (src_mode and ck_root) else 0   # 每 10% 的目標步數存一份自動檢查點（依比例，不寫死）
+    loss_hist = []   # 損失尾段（檢查點保存最後 50 筆）
     for s in range(s0, n_steps):
         chunk = _chunk(s)
         for t_ in L.values():
@@ -608,6 +609,7 @@ def run(job):
         if s == 0:
             out["grads"] = {k: (v.grad if v.grad is not None else torch.zeros_like(v)).reshape(-1).tolist() for k, v in L.items()}   # 空條件那一步沒用到嵌入表，梯度視為零
         emit(out)
+        loss_hist.append(out["loss"])
         with torch.no_grad():
             adam_step(L, opt_state, float(chunk[0].get("lr", lr)), s + 1, job.get("opt", "sgd"))
         g_ = s + 1
@@ -620,7 +622,8 @@ def run(job):
                 tag = "auto_%08d" % g_
             os.makedirs(ck_root, exist_ok=True)
             with torch.no_grad():
-                pth = DCK.save_ckpt(ck_root, tag, L, opt_state, g_, _cursor(), fp_hash, fp_fields)
+                pth = DCK.save_ckpt(ck_root, tag, L, opt_state, g_, _cursor(), fp_hash, fp_fields,
+                                    opt_kind=job.get("opt", "sgd"), lr=lr, loss_tail=loss_hist)
             emit({"event": "ckpt", "step": g_, "dir": pth})
             DCK.retain_auto(ck_root, keep=2)
     if job.get("sample"):
