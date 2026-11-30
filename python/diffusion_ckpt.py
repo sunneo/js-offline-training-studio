@@ -156,10 +156,27 @@ def latest_complete(root):
     return best[1] if best else None
 
 
+def migrate_legacy(ck):
+    """舊版（尚未對齊 checkpoint_core 欄位，只有 fingerprint_fields）的 ckpt.json 補成現在的欄位。
+    與 training/dit_device.js 的 migrateLegacy 相同規則，兩邊讀到的結果一致。"""
+    if "compat" in ck:
+        return ck
+    cur = ck.get("cursor") or {}
+    compat = ck.get("fingerprint_fields") or {}
+    ck["compat"] = compat
+    ck.setdefault("data_sha256", cur.get("prefix_sha"))
+    ck.setdefault("optimizer", {"kind": compat.get("opt", "sgd"), "lr": compat.get("lr"), "step": ck.get("step")})
+    ck.setdefault("produced_by", {"backend": "legacy"})
+    ck.setdefault("loss_tail", [])
+    ck.setdefault("eval_check", None)
+    ck.setdefault("missing_files", [])
+    return ck
+
+
 def load_ckpt(dirp, fp_hash, fp_fields):
     """驗證並讀出檢查點。回傳 (ck, params, opt_m, opt_v)。格式、sha256、設定雜湊任一不符就拒絕。"""
     with open(os.path.join(dirp, "ckpt.json"), encoding="utf-8") as f:
-        ck = json.load(f)
+        ck = migrate_legacy(json.load(f))
     if ck.get("format") != FORMAT or ck.get("version") != VERSION or ck.get("kind") != KIND:
         raise ValueError("檢查點格式、版本或種類不合（要 %s v%d %s）" % (FORMAT, VERSION, KIND))
     for k in ("step", "cursor", "rng", "optimizer", "data_sha256", "compat", "produced_by"):

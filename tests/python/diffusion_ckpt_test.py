@@ -203,6 +203,32 @@ def test_checkpoint_does_not_change_training(init, data):
     print("6 存檔不影響訓練 OK（40 步損失逐步相同，差 %g）" % d)
 
 
+def test_legacy_checkpoint_resumes(init, data, finA, dB):
+    """舊版檢查點（只有 fingerprint_fields、沒有 compat 等新欄位）改寫後，仍能續訓，結果與新格式的 1000 步逐位相同。"""
+    src_dir = os.path.join(dB, "fin_00000500")
+    legacy = p("legacy_fin_00000500")
+    shutil.copytree(src_dir, legacy)
+    with open(os.path.join(legacy, "ckpt.json"), encoding="utf-8") as f:
+        ck = json.load(f)
+    old = {"format": ck["format"], "version": ck["version"], "kind": ck["kind"], "step": ck["step"], "epoch": ck["epoch"],
+           "dtype": ck["dtype"], "cursor": ck["cursor"], "rng": ck["rng"], "fingerprint": ck["fingerprint"],
+           "fingerprint_fields": ck["compat"], "names": ck["names"], "sha256": ck["sha256"]}
+    with open(os.path.join(legacy, "ckpt.json"), "w", encoding="utf-8") as f:
+        json.dump(old, f, ensure_ascii=False, indent=1)
+    ev = run_job(dict(job(init, data, 500, ckpt_dir=p("legacy_run")), resume={"dir": legacy, "more": 500}), "legacy")
+    assert any(e.get("event") == "resume" and e["step"] == 500 for e in ev), "舊檔應能續訓"
+    d = max_diff(finA, params_of(latest_fin_from(ev)))
+    assert d <= 1e-6, "舊檔續訓結果與新格式不同：%g" % d
+    print("7 舊檔相容 OK（只有 fingerprint_fields 的舊檢查點續訓 500 步，權重與新格式最大差 %g）" % d)
+
+
+def latest_fin_from(events):
+    for e in events:
+        if e.get("event") == "ckpt" and e["step"] == 1000:
+            return e["dir"]
+    raise AssertionError("舊檔續訓沒有存出 1000 步的檢查點")
+
+
 if __name__ == "__main__":
     try:
         test_container_parity()
@@ -211,6 +237,7 @@ if __name__ == "__main__":
         test_rejections(init, data, dB)
         test_append(init, data, dB)
         test_checkpoint_does_not_change_training(init, data)
+        test_legacy_checkpoint_resumes(init, data, finA, dB)
         print("OK")
     finally:
         shutil.rmtree(TMP, ignore_errors=True)
