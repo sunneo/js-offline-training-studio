@@ -30,7 +30,7 @@ function mk(hostOps) {
   const good = [Array.from(DCo.synthGray(1, 8, 8)), Array.from(DCo.synthGray(2, 8, 8))];
   r = await req('POST', '/api/diffusion/start', { name: 'd-img', backend: 'cpu-py', steps: 5, images: good, sampleK: 3 });
   check('images 啟動成功（cpu-py）', r.j && r.j.started === true, r);
-  check('工作檔帶 sample{k:10,n:3,seed:3}，5 筆 items', captured && captured.job.diffusion.sample.n === 3 && captured.job.diffusion.sample.k === 10 && captured.job.diffusion.items.length === 5, captured && captured.job.diffusion.sample);
+  check('工作檔帶 sample{k:10,n:3,seed:3}，5 筆 items', captured && captured.job.diffusion.sample.n === 3 && captured.job.diffusion.sample.k === 10 && captured.job.diffusion.src.steps === 5 && captured.job.diffusion.items.length === 0, captured && captured.job.diffusion.sample);
   r = await req('GET', '/api/diffusion/status');
   check('狀態帶回取樣圖（n、H、W、images）、訓練圖與資料來源', r.j && r.j.samples && r.j.samples.n === 2 && r.j.samples.images.length === 2 && r.j.samples.images[0].length === 64 && r.j.dataKind === 'images' && r.j.trainImages && r.j.trainImages.length === 2, r.j && Object.keys(r.j));
   // 瀏覽器端（嵌入）時 factory 裡沒有 root：取樣不能引用它（2026-11-30 真桌面版：root is not defined）

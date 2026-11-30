@@ -33,8 +33,8 @@ function mk(hostOps, extra) {
   check('未知後端：400', r.s === 400 && /未知的後端/.test(r.j.error || ''), r);
   r = await t.req('POST', '/api/diffusion/start', { name: 'd-cpu', backend: 'cpu-py', steps: 3, seeds: [4, 5] });
   check('cpu-py：啟動成功，步數 3', r.j && r.j.started === true && r.j.backend === 'cpu-py' && r.j.steps === 3, r.j);
-  check('主行程收到 diffusion 區塊：3 筆 items、cfg 為 8×8、patch 2', captured && captured.job.diffusion && captured.job.diffusion.items.length === 3 && captured.job.diffusion.cfg.H === 8 && captured.job.diffusion.cfg.patch === 2, captured && captured.job);
-  check('items 的 xt 與 eps 長度為 N·p²（16·4＝64）', captured && captured.job.diffusion.items.every((it) => it.xt.length === 64 && it.eps.length === 64), captured && captured.job.diffusion.items[0]);
+  check('主行程收到 diffusion 區塊：精簡工作檔（種子與資料來源，3 步，不含整批 items）、cfg 為 8×8、patch 2', captured && captured.job.diffusion && captured.job.diffusion.src.steps === 3 && captured.job.diffusion.items.length === 0 && captured.job.diffusion.cfg.H === 8 && captured.job.diffusion.cfg.patch === 2, captured && captured.job);
+  check('精簡工作檔：src 帶 H、W、patch、steps、種子（無圖時 seeds）', captured && captured.job.diffusion.src && captured.job.diffusion.src.H === 8 && captured.job.diffusion.src.patch === 2 && Array.isArray(captured.job.diffusion.src.seeds), captured && captured.job.diffusion.src);
   check('初始權重在工作檔內（init.Wpe 長度 4·16）', captured && captured.job.diffusion.init.Wpe.length === 64, captured && Object.keys(captured.job.diffusion.init));
   r = await t.req('GET', '/api/diffusion/status');
   check('狀態：cpu-py 執行中，回主行程的步損失', r.j && r.j.backend === 'cpu-py' && r.j.state === 'running' && r.j.records.length === 1 && r.j.records[0].loss === 1.5, r.j);

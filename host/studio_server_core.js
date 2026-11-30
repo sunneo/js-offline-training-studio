@@ -697,19 +697,12 @@
                             captions = caps;
                             trainImages = (imgs ? imgs.slice(0, 4) : Array.from(new Set(seeds)).slice(0, 4).map((sd) => DCo.synthGray(sd, cfg.H, cfg.W))).map((a) => Array.from(a, (v) => Math.round(v * 10000) / 10000));
                             const D = DCo.ditDims(cfg);
-                            let rs = 987654321; const rnd = () => { rs = (Math.imul(rs, 1664525) + 1013904223) >>> 0; return rs / 4294967296; };
-                            const items = [];
-                            for (let k = 0; k < steps; k++) {
-                                const seed = imgs ? (k % imgs.length) + 1 : seeds[k % seeds.length], t = imgs ? 1 + Math.floor(rnd() * 99) : (k * 37) % 99 + 1;
-                                const base = imgs ? imgs[k % imgs.length] : DCo.synthGray(seed, cfg.H, cfg.W);
-                                const x0 = DCo.patchifyC(base, cfg.H, cfg.W, cfg.patch, cfg.C);
-                                const eps = DCo.gaussArr(1000 * seed + k + 1, D.N * D.pd, 1);
-                                const it = { t: t, xt: Array.from(DCo.qSample(x0, eps, abar[t])), eps: Array.from(eps) };
-                                // 訓練時以 15% 的機率丟掉條件（空條件），之後取樣才能做無分類器引導；沒有描述的圖一律空條件
-                                if (textCond) { const cap = caps[k % imgs.length]; const drop = rnd() < 0.15; it.tok = (!cap || drop) ? [] : DCo.encodeText(cap, MAXTOK); }
-                                if (body.schedule === 'cos') it.lr = lr * (0.02 + 0.98 * 0.5 * (1 + Math.cos(Math.PI * k / steps)));   // 餘弦學習率：後期降到 2%
-                                items.push(it);
-                            }
+                            // 訓練資料改成「現場產生」：樣本由種子與資料來源決定（DCo.trainItemGen，與 python 的 TrainGen 同式），不把整批先算好放進工作檔
+                            // 理由：整批 items 的 JSON 會超過 V8 單一字串長度上限（8000 步約 2.5 億字元，20000 步超過上限）
+                            // 訓練時以 15% 的機率丟掉條件（空條件），之後取樣才能做無分類器引導；沒有描述的圖一律空條件
+                            const genOpts = { H: cfg.H, W: cfg.W, C: cfg.C, patch: cfg.patch, T: cfg.T, imgs: imgs || null, caps: imgs ? caps : null, seeds: imgs ? null : seeds, textCond: textCond, drop: 0.15, steps: steps, schedule: body.schedule === 'cos' ? 'cos' : null, lr: lr };
+                            const itemGen = DCo.trainItemGen(genOpts);
+                            const srcJob = Object.assign({}, genOpts, { imgs: imgs ? imgs.map((a) => Array.from(a)) : null });   // 精簡工作檔的資料來源（cpu-py 用）
                             if (textCond) {
                                 const uniq = []; caps.forEach((c) => { if (c && uniq.indexOf(c) < 0) uniq.push(c); });
                                 promptCaps = uniq.slice(0, 4); promptToks = promptCaps.map((c) => DCo.encodeText(c, MAXTOK)); sampleN = Math.max(1, Math.min(4, parseInt(body.sampleK, 10) || 2));
@@ -717,7 +710,7 @@
                             const initW = DCo.ditInit(cfg, 7);
                             // 初始縮放（只縮嵌入表與條件投影，其餘權重不動）
                             if (body.initScale && typeof body.initScale === 'object') for (const kk of ['Emb', 'Wc']) if (initW[kk] && body.initScale[kk] != null) { const sc = Number(body.initScale[kk]); if (!Number.isFinite(sc) || sc <= 0 || sc > 100) throw new Error('initScale 必須是 0 到 100 的數字'); initW[kk] = initW[kk].map((v) => v * sc); }
-                            spec = { cfg: cfg, lr: lr, opt: opt, items: items, init: initW, steps: steps };
+                            spec = { cfg: cfg, lr: lr, opt: opt, itemGen: itemGen, srcJob: srcJob, init: initW, steps: steps };
                         } catch (e) { return bad(400, String((e && e.message) || e)); }
                         const reset = () => { DF.records = []; DF.error = null; DF.samples = null; DF.trainImages = trainImages; DF.dataKind = dataKind; DF.textCond = textCond; DF.captions = captions; DF.promptCaptions = promptCaps; DF.cfg = spec.cfg; DF.P = null; DF.weights = null; DF.guidance = guidance; };
                         if (backend === 'cudaweb') {
@@ -729,8 +722,8 @@
                             DF.state = 'running'; DF.backend = 'cudaweb'; DF.name = name; DF.jobId = null; reset();
                             DF.run = (async () => {
                                 const optState = { m: {}, v: {} };
-                                for (let k = 0; k < spec.items.length; k++) {
-                                    const it = spec.items[k], t0 = Date.now();
+                                for (let k = 0; k < spec.steps; k++) {
+                                    const it = spec.itemGen.next(), t0 = Date.now();
                                     const r = await DDv.ditStepDevice({ nn: G.nn, device: G.device, cfg: spec.cfg, P: Pm, xt: it.xt, eps: it.eps, t: it.t, lr: it.lr != null ? it.lr : spec.lr, extend: G.extend, tok: it.tok, opt: spec.opt, optState: optState, k: k + 1 });
                                     DF.records.push({ step: k + 1, loss: r.loss, ms: Date.now() - t0 });
                                 }
@@ -746,7 +739,7 @@
                         }
                         // cpu-py：工作檔交給主行程（llm_full_cpu.py 的 diffusion 區塊）；訓練後送出權重，之後的取樣（/api/diffusion/sample）從它開始
                         if (!h.desktop) return bad(400, NOT_DESKTOP);
-                        const r = await callHost('studio_llmfull_start', { name, job: { diffusion: { cfg: spec.cfg, lr: spec.lr, opt: spec.opt, items: spec.items, init: spec.init, dtype: 'float32', sample: { k: 10, n: sampleN, seed: 3, guidance: guidance, prompts: promptToks }, emit_weights: true, T: spec.cfg.T }, steps: spec.steps, cfg: spec.cfg, lr: spec.lr, wd: 0, clip: 1, seed: 7 }, rows: [], masks: null, initB64: null, resumeJobId: null }, 60000);
+                        const r = await callHost('studio_llmfull_start', { name, job: { diffusion: { cfg: spec.cfg, lr: spec.lr, opt: spec.opt, items: [], src: spec.srcJob, init: spec.init, dtype: 'float32', sample: { k: 10, n: sampleN, seed: 3, guidance: guidance, prompts: promptToks }, emit_weights: true, T: spec.cfg.T }, steps: spec.steps, cfg: spec.cfg, lr: spec.lr, wd: 0, clip: 1, seed: 7 }, rows: [], masks: null, initB64: null, resumeJobId: null }, 60000);
                         if (r.ok === false) return bad(409, r.error);
                         DF.state = 'running'; DF.backend = 'cpu-py'; DF.name = name; DF.jobId = r.jobId; reset();
                         log('擴散（cpu-py）開始：' + name + '，' + spec.steps + ' 步' + (textCond ? '，有文字條件' : ''));

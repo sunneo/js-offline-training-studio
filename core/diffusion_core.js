@@ -150,5 +150,30 @@ function ddimSchedule(T, k) {
   return ts;
 }
 
-return { betasLinear, betasCosine, alphaBars, qSample, predX0, epsMse, ddimStep, sinusoidal, synthGray, patchifyGray, unpatchifyGray, patchifyC, unpatchifyC, encodeText, condVec, cfgMix, gaussArr, ditDims, ditInit, ddimSchedule };
+// 訓練資料的即時產生器：第 k 筆的時間步、雜訊、描述全由種子（LCG 與 gaussArr 的種子 1000·seed＋k＋1）決定，不必把整批先算好放進工作檔。
+// 與 python/diffusion_cpu.py 的 TrainGen 逐步同式（測試 tests/core/diffusion_gen_test.js 對拍）。
+// o：{ H, W, C, patch, T, betas(可省，預設線性), imgs(可省，圖陣列，值 -0.5 到 0.5), caps(可省，與 imgs 一樣長), seeds(非圖時用), textCond, drop(預設 0.15), steps, schedule('cos'|可省), lr }
+function trainItemGen(o) {
+  const H = o.H, W = o.W, C = o.C || 1, p = o.patch, N = (H / p) * (W / p), pd = p * p * C;
+  const T = o.T || 100, abar = alphaBars(o.betas || betasLinear(T, 1e-4, 0.02));
+  const useImgs = !!(o.imgs && o.imgs.length);
+  let rs = 987654321; const rnd = () => { rs = (Math.imul(rs, 1664525) + 1013904223) >>> 0; return rs / 4294967296; };
+  let k = 0;
+  return {
+    next() {
+      const kk = k++;
+      const seed = useImgs ? (kk % o.imgs.length) + 1 : o.seeds[kk % o.seeds.length];
+      const t = useImgs ? 1 + Math.floor(rnd() * 99) : (kk * 37) % 99 + 1;
+      const base = useImgs ? o.imgs[kk % o.imgs.length] : synthGray(seed, H, W);
+      const x0 = patchifyC(base, H, W, p, C);
+      const eps = gaussArr(1000 * seed + kk + 1, N * pd, 1);
+      const it = { t: t, xt: Array.from(qSample(x0, eps, abar[t])), eps: Array.from(eps) };
+      if (o.textCond) { const cap = o.caps[kk % o.imgs.length]; const drop = rnd() < (o.drop == null ? 0.15 : o.drop); it.tok = (!cap || drop) ? [] : encodeText(cap, 32); }
+      if (o.schedule === 'cos') it.lr = o.lr * (0.02 + 0.98 * 0.5 * (1 + Math.cos(Math.PI * kk / o.steps)));
+      return it;
+    },
+  };
+}
+
+return { betasLinear, betasCosine, alphaBars, qSample, predX0, epsMse, ddimStep, sinusoidal, synthGray, patchifyGray, unpatchifyGray, patchifyC, unpatchifyC, encodeText, condVec, cfgMix, gaussArr, ditDims, ditInit, ddimSchedule, trainItemGen };
 });

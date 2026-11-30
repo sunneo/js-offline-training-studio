@@ -73,10 +73,15 @@ def dims(cfg):
 
 
 def cond_vec(P, tok, d):
-    """詞元（位元組）嵌入的平均；沒有詞元（空條件）是零向量。"""
+    """詞元（位元組）嵌入的平均；沒有詞元（空條件）是零向量。
+    實驗旗標 condPos（P 裡有 Pp 時）：每個位元組加上它在句中的位置向量後「加總」再除以根號長度，保留詞序與長度資訊。"""
     if not tok:
         return torch.zeros(d, dtype=P["Wc"].dtype)
-    return P["Emb"][torch.tensor(tok, dtype=torch.long)].mean(0)
+    e = P["Emb"][torch.tensor(tok, dtype=torch.long)]
+    if "Pp" in P:
+        n = min(len(tok), P["Pp"].shape[0])
+        return (e[:n] + P["Pp"][:n]).sum(0) / math.sqrt(n)
+    return e.mean(0)
 
 
 def dit_forward(P, xt, t, cfg, tok=None):
@@ -84,22 +89,90 @@ def dit_forward(P, xt, t, cfg, tok=None):
     N, pd = xt.shape
     d, H = cfg["d"], cfg["heads"]
     hd = d // H
-    h = xt @ P["Wpe"] + P["pos"]
+    pm = cfg.get("posMode", "learned")   # 實驗旗標：learned（預設，與原本相同）、off（位置嵌入歸零）、sin（固定正弦二維位置，不訓練）
+    if pm == "off":
+        pos_term = torch.zeros_like(P["pos"])
+    elif pm == "sin":
+        pos_term = P["sinpos"]
+    else:
+        pos_term = P["pos"]
+    h = xt @ P["Wpe"] + pos_term
     s = sinusoidal(float(t), d).to(h.dtype)
     c = s @ P["Wt"]
-    if cfg.get("textCond"):
+    prefix = cfg.get("textMode") == "prefix" and cfg.get("textCond") and tok and "Pp" in P
+    if cfg.get("textCond") and not prefix:
         c = c + cond_vec(P, tok, d) @ P["Wc"]
     h = h + c.reshape(1, d)
+    nt = 0
+    if prefix:
+        # 實驗旗標 textMode＝prefix：文字詞元（嵌入＋位置向量）接在圖塊前面一起做注意力，不再用加在每個位置上的常數向量
+        n_ = min(len(tok), P["Pp"].shape[0])
+        Tt = P["Emb"][torch.tensor(tok[:n_], dtype=torch.long)] + P["Pp"][:n_]
+        h = torch.cat([Tt, h], 0)
+        nt = n_
+    NN = h.shape[0]
     for l in range(cfg["L"]):
         B = P["b%d" % l]
         if cfg.get("cEvery") and l > 0:
             h = h + c.reshape(1, d)   # 實驗用：每個區塊前再加一次時間＋條件向量
         n1 = rms(h, B["g1"])
-        q = (n1 @ B["Wq"]).reshape(N, H, hd).permute(1, 0, 2)
-        k = (n1 @ B["Wk"]).reshape(N, H, hd).permute(1, 0, 2)
-        v = (n1 @ B["Wv"]).reshape(N, H, hd).permute(1, 0, 2)
+        q = (n1 @ B["Wq"]).reshape(NN, H, hd).permute(1, 0, 2)
+        k = (n1 @ B["Wk"]).reshape(NN, H, hd).permute(1, 0, 2)
+        v = (n1 @ B["Wv"]).reshape(NN, H, hd).permute(1, 0, 2)
         sc = (q @ k.transpose(-1, -2)) / math.sqrt(hd)
-        ao = (torch.softmax(sc, dim=-1) @ v).permute(1, 0, 2).reshape(N, d)
+        ao = (torch.softmax(sc, dim=-1) @ v).permute(1, 0, 2).reshape(NN, d)
+        h = h + ao @ B["Wo"]
+        n2 = rms(h, B["g2"])
+        h = h + (F.silu(n2 @ B["Wg"]) * (n2 @ B["Wu"])) @ B["Wd"]
+    nf = rms(h, P["gf"])
+    return (nf @ P["Wout"])[nt:]
+
+
+_ABAR_LIN = None
+
+
+def job_betas(job):
+    """工作檔的排程：sched＝cos 用餘弦、lin10 用放大 10 倍的線性、其餘（預設）用線性 0.0001 到 0.02。"""
+    T_ = int(job.get("T", 100))
+    if job.get("sched") == "cos":
+        return betas_cosine(T_)
+    if job.get("sched") == "lin10":
+        return betas_linear(T_, 1e-3, 0.2)
+    return betas_linear(T_)
+
+
+def _abar_lin(t):
+    """本次工作的 ᾱ_t（由 run() 設定），給 x0 預測與換算用。沒設定時用預設線性排程。"""
+    global _ABAR_LIN
+    if _ABAR_LIN is None:
+        _ABAR_LIN = alpha_bars(betas_linear(100))
+    return float(_ABAR_LIN[t])
+
+
+def dit_forward_batch(P, xt, ts, cfg, toks=None):
+    """批次版前向（與 dit_forward 同式，不含前置文字詞元與實驗旗標 prefix）。xt：B×N×pd，ts：長度 B 的時間步，toks：長度 B 的詞元列表（None＝空條件）。回傳 B×N×pd。"""
+    Bn, N, pd = xt.shape
+    d, H = cfg["d"], cfg["heads"]
+    hd = d // H
+    pm = cfg.get("posMode", "learned")
+    pos_term = P["sinpos"] if pm == "sin" else (torch.zeros_like(P["pos"]) if pm == "off" else P["pos"])
+    h = xt @ P["Wpe"] + pos_term
+    s = torch.stack([sinusoidal(float(t), d).to(h.dtype) for t in ts])
+    c = s @ P["Wt"]
+    if cfg.get("textCond") and toks is not None:
+        cv = torch.stack([cond_vec(P, tk, d) for tk in toks])
+        c = c + cv @ P["Wc"]
+    h = h + c[:, None, :]
+    for l in range(cfg["L"]):
+        B = P["b%d" % l]
+        if cfg.get("cEvery") and l > 0:
+            h = h + c[:, None, :]
+        n1 = rms(h, B["g1"])
+        q = (n1 @ B["Wq"]).reshape(Bn, N, H, hd).permute(0, 2, 1, 3)
+        k = (n1 @ B["Wk"]).reshape(Bn, N, H, hd).permute(0, 2, 1, 3)
+        v = (n1 @ B["Wv"]).reshape(Bn, N, H, hd).permute(0, 2, 1, 3)
+        sc = (q @ k.transpose(-1, -2)) / math.sqrt(hd)
+        ao = (torch.softmax(sc, dim=-1) @ v).permute(0, 2, 1, 3).reshape(Bn, N, d)
         h = h + ao @ B["Wo"]
         n2 = rms(h, B["g2"])
         h = h + (F.silu(n2 @ B["Wg"]) * (n2 @ B["Wu"])) @ B["Wd"]
@@ -107,7 +180,23 @@ def dit_forward(P, xt, t, cfg, tok=None):
     return nf @ P["Wout"]
 
 
+def dit_loss_batch(P, xt, eps, ts, cfg, toks=None):
+    """批次損失：整批平均（與逐筆取平均相同的數學）。目標依 cfg.pred（ε 或 x0）。"""
+    if cfg.get("pred") == "x0":
+        tgt = torch.stack([(xt[i] - math.sqrt(1 - _abar_lin(ts[i])) * eps[i]) / math.sqrt(_abar_lin(ts[i])) for i in range(xt.shape[0])])
+    else:
+        tgt = eps
+    out = dit_forward_batch(P, xt, ts, cfg, toks)
+    return ((out - tgt) ** 2).mean()
+
+
 def dit_loss(P, xt, eps, t, cfg, tok=None):
+    """預測目標：cfg.pred＝x0 時網路直接預測乾淨的 x0（由 xt、ε 精確算出），否則預測 ε（預設）。"""
+    if cfg.get("pred") == "x0":
+        a = _abar_lin(t)
+        x0 = (xt - math.sqrt(1 - a) * eps) / math.sqrt(a)
+        x0h = dit_forward(P, xt, t, cfg, tok)
+        return ((x0h - x0) ** 2).mean()
     eh = dit_forward(P, xt, t, cfg, tok)
     return ((eh - eps) ** 2).mean()
 
@@ -120,9 +209,22 @@ def to_params(init, cfg, dtype):
          "Wt": torch.tensor(init["Wt"], dtype=dtype).reshape(d, d),
          "gf": torch.tensor(init["gf"], dtype=dtype).reshape(d),
          "Wout": torch.tensor(init["Wout"], dtype=dtype).reshape(d, pd)}
+    if cfg.get("posMode") == "sin":   # 固定二維正弦位置（前半維度編碼列、後半編碼行；每個維度一組 sin、cos 交錯）
+        gy, gx = cfg["H"] // cfg["patch"], cfg["W"] // cfg["patch"]
+        half = d // 2
+        rows = torch.zeros(N, d, dtype=dtype)
+        for n_ in range(N):
+            py, px = n_ // gx, n_ % gx
+            for i in range(half // 2):
+                w = 10000.0 ** (-i / max(1, half // 2))
+                rows[n_, 2 * i] = math.sin(py * w); rows[n_, 2 * i + 1] = math.cos(py * w)
+                rows[n_, half + 2 * i] = math.sin(px * w); rows[n_, half + 2 * i + 1] = math.cos(px * w)
+        P["sinpos"] = rows
     if cfg.get("textCond"):
         P["Emb"] = torch.tensor(init["Emb"], dtype=dtype).reshape(256, d)
         P["Wc"] = torch.tensor(init["Wc"], dtype=dtype).reshape(d, d)
+        if cfg.get("condPos"):   # 實驗旗標：詞序位置向量（最多 32 個位元組位置）
+            P["Pp"] = torch.tensor(init["Pp"], dtype=dtype).reshape(32, d)
     for l in range(cfg["L"]):
         b = init["blocks"][l]
         P["b%d" % l] = {"g1": torch.tensor(b["g1"], dtype=dtype), "Wq": torch.tensor(b["Wq"], dtype=dtype).reshape(d, d),
@@ -137,6 +239,8 @@ def leaves(P):
     """展平成 {名稱: 葉張量}（需要梯度的），名稱與 JS 端相同：Wpe、pos、Wt、gf、Wout、b0.g1…"""
     out = {}
     for k, v in P.items():
+        if k == "sinpos":   # 固定位置表不訓練
+            continue
         if isinstance(v, dict):
             for kk, vv in v.items():
                 out["%s.%s" % (k, kk)] = vv
@@ -147,12 +251,18 @@ def leaves(P):
 
 def eps_guided(P, x, t, cfg, tok, w):
     """無分類器引導：有條件時 ε̂＝ε_空 ＋ w·(ε_條件 − ε_空)；沒有條件（或模型沒開文字條件）就是一般預測。"""
+    def out_eps(tk):
+        o = dit_forward(P, x, t, cfg, tk)
+        if cfg.get("pred") == "x0":   # 網路輸出的是 x0：換算成 ε 再做引導
+            a = _abar_lin(t)
+            return (x - math.sqrt(a) * o) / math.sqrt(1 - a)
+        return o
     if not (cfg.get("textCond") and tok):
-        return dit_forward(P, x, t, cfg, None)
-    ec = dit_forward(P, x, t, cfg, tok)
+        return out_eps(None)
+    ec = out_eps(tok)
     if w == 1.0:
         return ec
-    eu = dit_forward(P, x, t, cfg, None)
+    eu = out_eps(None)
     return eu + w * (ec - eu)
 
 
@@ -228,6 +338,105 @@ def adam_step(L, st, lr, k, opt):
         t_ -= lr * mh / (vh.sqrt() + 1e-8)
 
 
+_M32 = 0xFFFFFFFF
+
+
+def _imul(a, b):
+    return (a * b) & _M32
+
+
+class TrainGen:
+    """與 core/diffusion_core.js 的 trainItemGen 逐步同式：LCG 抽時間步與描述丟棄、mulberry32＋Box–Muller 抽雜訊（種子 1000·seed＋k＋1）。
+    src：{H,W,C,patch,T,imgs(扁平圖陣列),caps,seeds,textCond,drop,steps,schedule,lr}。next() 回傳第 k 筆（t、xt、eps、tok、lr）。"""
+
+    def __init__(self, src, dt):
+        self.s = src
+        self.H, self.W, self.C, self.p = src["H"], src["W"], src.get("C", 1), src["patch"]
+        self.N = (self.H // self.p) * (self.W // self.p)
+        self.pd = self.p * self.p * self.C
+        self.dt = dt
+        self.abar = alpha_bars(job_betas(src))
+        self.useImgs = bool(src.get("imgs"))
+        self.rs = 987654321
+        self.k = 0
+        self._x0 = {}
+
+    def rnd(self):
+        self.rs = (_imul(self.rs, 1664525) + 1013904223) & _M32
+        return self.rs / 4294967296.0
+
+    def gauss(self, seed, n):
+        a = [seed & _M32]
+        def r():
+            a[0] = (a[0] + 0x6D2B79F5) & _M32
+            x = a[0]
+            t = _imul(x ^ (x >> 15), 1 | x)
+            t = (t + _imul(t ^ (t >> 7), 61 | t)) ^ t
+            t &= _M32
+            return ((t ^ (t >> 14)) & _M32) / 4294967296.0
+        out = [0.0] * n
+        for i in range(n):
+            u = 0.0
+            while u == 0.0:
+                u = r()
+            v = r()
+            out[i] = math.sqrt(-2 * math.log(u)) * math.cos(2 * math.pi * v)
+        return out
+
+    def _patch_free(self, base):
+        """與 diffusion_core.js 的 patchifyC 同式：patch 內排列 iy、ix、通道。"""
+        H, W, C, p = self.H, self.W, self.C, self.p
+        out = []
+        for py in range(H // p):
+            for px in range(W // p):
+                for iy in range(p):
+                    for ix in range(p):
+                        for c in range(C):
+                            out.append(base[((py * p + iy) * W + (px * p + ix)) * C + c])
+        return out
+
+    def _patch(self, idx, base):
+        if idx not in self._x0:
+            self._x0[idx] = self._patch_free(base)
+        return self._x0[idx]
+
+    def next(self):
+        s = self.s
+        kk = self.k
+        self.k += 1
+        if self.useImgs:
+            nimg = len(s["imgs"])
+            idx = kk % nimg
+            seed = idx + 1
+            t = 1 + int(self.rnd() * 99)
+            base = s["imgs"][idx]
+        else:
+            seeds = s["seeds"]
+            seed = seeds[kk % len(seeds)]
+            t = (kk * 37) % 99 + 1
+            base = None
+            idx = None
+        if self.useImgs:
+            x0 = self._patch(idx, base)
+        else:
+            # 合成灰階圖樣（與 diffusion_core.js 的 synthGray 同式：((7y＋13x＋31·seed) mod 255)/255 − 0.5），C＝1 時 patch 排列與圖片相同
+            H_, W_ = self.H, self.W
+            gray = [((7 * y + 13 * x + 31 * seed) % 255) / 255.0 - 0.5 for y in range(H_) for x in range(W_)]
+            x0 = self._patch_free(gray)
+        eps = self.gauss(1000 * seed + kk + 1, self.N * self.pd)
+        a = float(self.abar[t])
+        sa, sb = math.sqrt(a), math.sqrt(1 - a)
+        xt = [sa * x0[i] + sb * eps[i] for i in range(len(eps))]
+        it = {"t": t, "eps": eps, "xt": xt}
+        if s.get("textCond"):
+            cap = s["caps"][kk % len(s["imgs"])]
+            drop = self.rnd() < (0.15 if s.get("drop") is None else s["drop"])
+            it["tok"] = [] if (not cap or drop) else list(cap.encode("utf-8"))[:32]
+        if s.get("schedule") == "cos":
+            it["lr"] = s["lr"] * (0.02 + 0.98 * 0.5 * (1 + math.cos(math.pi * kk / s["steps"])))
+        return it
+
+
 def run(job):
     cfg = job["cfg"]
     N, pd = dims(cfg)
@@ -238,23 +447,80 @@ def run(job):
         t_.requires_grad_(True)
     emit({"event": "start", "steps": len(job["items"]), "N": N, "pd": pd, "dtype": str(dt), "route": "diffusion"})
     lr = float(job["lr"])
+    global _ABAR_LIN
+    _ABAR_LIN = alpha_bars(job_betas(job))   # 本次工作的排程（x0 預測與換算要用同一組 ᾱ）
     opt_state = {}
-    for s, it in enumerate(job["items"]):
-        xt = torch.tensor(it["xt"], dtype=dt).reshape(N, pd)
-        eps = torch.tensor(it["eps"], dtype=dt).reshape(N, pd)
+    # 每步批次 B（job.batch，預設 1＝與舊版相同）：連續 B 筆 items 為一步，損失取平均後才更新一次
+    B = max(1, int(job.get("batch", 1)))
+    gen = job.get("gen")   # 實驗用的即時資料：{x0:[N×pd 扁平], steps, seed}；每個樣本在這裡抽 t（1 到 99）與 ε，不必把整批寫進工作檔
+    if gen:
+        x0g = torch.tensor(gen["x0"], dtype=dt).reshape(N, pd)
+        rg = torch.Generator().manual_seed(int(gen.get("seed", 7)))
+        ab = alpha_bars(job_betas(job))
+        def _chunk(s):
+            out_ = []
+            for _ in range(B):
+                t_i = int(torch.randint(1, 100, (1,), generator=rg))
+                e_i = torch.randn(N, pd, generator=rg, dtype=dt)
+                a_i = float(ab[t_i])
+                out_.append({"t": t_i, "xt": (math.sqrt(a_i) * x0g + math.sqrt(1 - a_i) * e_i), "eps": e_i, "lr": lr})
+            return out_
+        n_steps = int(gen["steps"])
+    elif job.get("src"):
+        # 精簡工作檔：只給種子、資料來源與設定，樣本在這裡現場產生（與 JS 的 trainItemGen 同式，不必把整批寫進檔案）
+        gen = True
+        src_gen = TrainGen(job["src"], dt)
+        n_steps = int(job["src"]["steps"]) // B
+        def _chunk(s):
+            out_ = []
+            for _ in range(B):
+                it_ = src_gen.next()
+                out_.append({"t": it_["t"], "xt": torch.tensor(it_["xt"], dtype=dt).reshape(N, pd),
+                             "eps": torch.tensor(it_["eps"], dtype=dt).reshape(N, pd), "tok": it_.get("tok"), "lr": it_.get("lr", lr)})
+            return out_
+    else:
+        items = job["items"]
+        n_steps = len(items) // B
+        def _chunk(s):
+            return items[s * B:(s + 1) * B]
+    for s in range(n_steps):
+        chunk = _chunk(s)
         for t_ in L.values():
             t_.grad = None
-        loss = dit_loss(P, xt, eps, it["t"], cfg, it.get("tok"))
-        loss.backward()
-        out = {"step": s + 1, "loss": float(loss.detach())}
+        if B > 1:
+            # 批次路徑：B 筆一起前向，損失為整批平均，更新一次
+            Xs, Es = [], []
+            for it in chunk:
+                if gen:
+                    Xs.append(it["xt"]); Es.append(it["eps"])
+                else:
+                    Xs.append(torch.tensor(it["xt"], dtype=dt).reshape(N, pd)); Es.append(torch.tensor(it["eps"], dtype=dt).reshape(N, pd))
+            ts_ = [it["t"] for it in chunk]
+            toks_ = [it.get("tok") or [] for it in chunk] if cfg.get("textCond") else None
+            lb = dit_loss_batch(P, torch.stack(Xs), torch.stack(Es), ts_, cfg, toks_)
+            lb.backward()
+            loss = lb.detach()
+        else:
+            loss_sum = 0.0
+            for it in chunk:
+                if gen:
+                    xt, eps = it["xt"], it["eps"]
+                else:
+                    xt = torch.tensor(it["xt"], dtype=dt).reshape(N, pd)
+                    eps = torch.tensor(it["eps"], dtype=dt).reshape(N, pd)
+                li = dit_loss(P, xt, eps, it["t"], cfg, it.get("tok")) / len(chunk)
+                li.backward()
+                loss_sum += float(li.detach()) * len(chunk)
+            loss = torch.tensor(loss_sum / len(chunk))
+        out = {"step": s + 1, "loss": float(loss)}
         if s == 0:
             out["grads"] = {k: (v.grad if v.grad is not None else torch.zeros_like(v)).reshape(-1).tolist() for k, v in L.items()}   # 空條件那一步沒用到嵌入表，梯度視為零
         emit(out)
         with torch.no_grad():
-            adam_step(L, opt_state, float(it.get("lr", lr)), s + 1, job.get("opt", "sgd"))
+            adam_step(L, opt_state, float(chunk[0].get("lr", lr)), s + 1, job.get("opt", "sgd"))
     if job.get("sample"):
         smp = job["sample"]
-        betas = betas_linear(int(job.get("T", 100)))
+        betas = job_betas(job)
         n = int(smp.get("n", 1))
         w = float(smp.get("guidance", 1.0))
         prompts = smp.get("prompts")           # 每個提示是一串詞元（位元組）；沒有 prompts 就是一組無條件
