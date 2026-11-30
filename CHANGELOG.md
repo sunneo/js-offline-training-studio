@@ -1,5 +1,13 @@
 # 變更記錄
 
+## 未發布（工作中）
+
+- `training/dit_device.js`：參數、Adam 的 m、v 改為顯示卡常駐（`residentCreate`），跨步保留在裝置緩衝區；整步（前向、損失、反向、AdamW 核心）在同一批次，每步只回讀損失與 ε̂；`residentToHost` 才回讀參數與狀態（存檢查點、取樣、比對）。嵌入表的梯度與條件向量改在裝置上算（矩陣乘），不再由主機散回。舊呼叫方式（沒有 `state`）仍可用。
+- 驗證（實測）：
+  - 假裝置 node 測試：`diffusion_device_ckpt_test` 14 項通過（含常駐 3 步＝舊路徑 3 步逐位相同；常駐 2 步＋存檔＋讀回＋第 3 步＝不中斷 3 步逐位相同）；`diffusion_cond_parity_test` 55 項通過。假裝置的 WGSL 由 CPU 參考執行，所以逐位相同只證明主機端流程，不證明 GPU 的逐位結果。
+  - 真 Chrome（Intel Xe-LPG，WebGPU）對 PyTorch CPU（float64），同種子同資料 6 步：Adam 第 1、2 步損失相對誤差 5e-8、3e-7，第 3 到 6 步 3.6e-4 到 6.1e-4（Adam 對近零梯度放大浮點誤差；SGD 對照 6 步 ≤ 7e-8）。
+  - 每步時間（Intel Xe-LPG，同一頁、K＝2 到 6 的中位數，兩次重複合併）：改版前約 236 毫秒，常駐約 33 毫秒。第 1 步含管線建立，不計入。CPU 每步時間未量。
+
 ## 1.0.0（規劃版本，尚未發布）
 
 - 骨架建立：目錄結構、授權、package.json、README、THIRD-PARTY-NOTICES。

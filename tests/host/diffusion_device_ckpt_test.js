@@ -69,6 +69,39 @@ const nav = fakeNavigator({}).nav;
   for (const nm of DDv.paramNames(CFG)) { const x = getP(PA, nm), y = getP(back.P, nm); for (let i = 0; i < x.length; i++) maxDiff = Math.max(maxDiff, Math.abs(x[i] - y[i])); }
   check('A 續訓等價：2 步＋存檔＋讀回＋第 3 步的參數，與不中斷 3 步逐位相同', maxDiff === 0, { maxDiff });
   check('A 續訓等價：第 3 步損失相同', r3.loss === lossA3, { resumed: r3.loss, straight: lossA3 });
+  // R：顯示卡常駐狀態（參數、m、v 跨步保留在裝置上）。
+  //   R1：常駐 3 步、回讀後，與上面舊路徑的 3 步（主機狀態）逐位相同（參數、m、v、第 3 步損失）
+  //   R2：常駐 2 步 → 回讀 → 存檔 → 讀回 → 常駐重建 → 第 3 步，與不中斷的常駐 3 步逐位相同
+  const stepRes = async (st, P, it, k) => DDv.ditStepDevice({ nn: NN, device: g.dev, cfg: CFG, P, xt: it.xt, eps: it.eps, t: it.t, lr: 0.01, extend: FPS.extend, tok: it.tok || [], opt: 'adam', state: st, k });
+  const sameArr = (x, y) => x.length === y.length && x.every((v, i) => v === y[i]);
+  const sameState = (P1, o1, P2, o2) => DDv.paramNames(CFG).every((nm) => sameArr(getP(P1, nm), getP(P2, nm)) && sameArr(o1.m[nm], o2.m[nm]) && sameArr(o1.v[nm], o2.v[nm]));
+  {
+    const genR = DCo.trainItemGen(genOpts);
+    const PR0 = DDv.hostParams(init, CFG);
+    const stR = DDv.residentCreate(g.dev, NN, CFG, PR0, { m: {}, v: {} });
+    let lossR3 = null;
+    for (let k = 1; k <= 3; k++) { const r = await stepRes(stR, PR0, genR.next(), k); if (k === 3) lossR3 = r.loss; }
+    const hostR = { P: DDv.hostParams(init, CFG), optState: { m: {}, v: {} } };
+    await DDv.residentToHost(stR, hostR.P, hostR.optState);
+    check('R1 常駐 3 步的參數、m、v 與舊路徑 3 步逐位相同', sameState(hostR.P, hostR.optState, PA, optA), null);
+    check('R1 常駐第 3 步損失與舊路徑相同', lossR3 === lossA3, { resident: lossR3, legacy: lossA3 });
+
+    const genS = DCo.trainItemGen(genOpts);
+    const P2 = DDv.hostParams(init, CFG), o2 = { m: {}, v: {} };
+    const st2 = DDv.residentCreate(g.dev, NN, CFG, P2, o2);
+    for (let k = 1; k <= 2; k++) await stepRes(st2, P2, genS.next(), k);
+    await DDv.residentToHost(st2, P2, o2);
+    const cursorS = Object.assign(genS.state(), { lines: N_IMG, prefix_bytes: dataBytes.length, prefix_sha: prefixSha });
+    const bundleS = DDv.packCkpt({ P: P2, optState: o2, optKind: 'adam', lr: 0.01, cfg: CFG, job: JOB, step: 2, cursor: cursorS, lossTail: [] });
+    const backS = DDv.loadCkpt({ ckpt: JSON.parse(JSON.stringify(bundleS.ckpt)), files: bundleS.files }, { cfg: CFG, job: JOB });
+    const genT = DCo.trainItemGen(genOpts); genT.restore(backS.cursor);
+    const stT = DDv.residentCreate(g.dev, NN, CFG, backS.P, backS.optState);
+    const r3s = await stepRes(stT, backS.P, genT.next(), 3);
+    await DDv.residentToHost(stT, backS.P, backS.optState);
+    check('R2 常駐：2 步＋存檔＋讀回＋常駐第 3 步的參數、m、v 與不中斷常駐 3 步逐位相同', sameState(backS.P, backS.optState, hostR.P, hostR.optState), null);
+    check('R2 常駐：續訓第 3 步損失與不中斷相同', r3s.loss === lossR3, { resumed: r3s.loss, straight: lossR3 });
+  }
+
 
   // B：學習率不符，拒絕並說明
   let rejected = null;

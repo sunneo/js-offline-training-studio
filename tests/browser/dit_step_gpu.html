@@ -43,7 +43,11 @@ async function loadMod(url) { await prefetchMod(url); return evalMod(url); }
   try {
     const base = location.href;
     const NN = await loadMod(new URL('../../../js-gpgpu/ops/nn_ops.js', base).href);
-    const DDv = await loadMod(new URL('../../training/dit_device.js', base).href);
+    // ?impl=before：改版前的整步（每步把參數與 Adam 狀態來回上傳、回讀，用來做前後對照）；預設 resident：參數與 Adam 狀態常駐顯示卡。
+    // before 需要先把改版前的檔案放到 training/dit_device_before.js：git show a536454:training/dit_device.js > training/dit_device_before.js（只為量測用，不提交）
+    const IMPL = new URLSearchParams(location.search).get('impl') === 'before' ? 'before' : 'resident';
+    out.impl = IMPL;
+    const DDv = await loadMod(new URL(IMPL === 'before' ? '../../training/dit_device_before.js' : '../../training/dit_device.js', base).href);
     const FPS = await loadMod(new URL('../../training/full_param_step_device.js', base).href);
     // ?opt=sgd：對照組（SGD 沒有 Adam 對近零梯度的符號放大，用來分辨「浮點雜訊被放大」與「真的算錯」）；預設 adam
     const OPT = new URLSearchParams(location.search).get('opt') === 'sgd' ? 'sgd' : 'adam';
@@ -69,12 +73,15 @@ async function loadMod(url) { await prefetchMod(url); return evalMod(url); }
     const names = DDv.paramNames(cfg);
     const P = DDv.hostParams(job.init, cfg);
     const adam = { m: {}, v: {} };
+    // 常駐狀態（只在 resident 路徑）：之後每步不再上傳參數；下面的比對在計時之外才回讀
+    const RES = IMPL === 'resident' && OPT === 'adam' ? DDv.residentCreate(dev, NN, cfg, P, adam) : null;
     for (let K = 1; K <= 6; K++) {
       const item = job.items[K - 1];
       const t0 = performance.now();
       const r = await DDv.ditStepDevice({ nn: NN, device: dev, cfg, P, xt: f32(item.xt), eps: f32(item.eps), t: item.t, lr: job.lr,
-        extend: FPS.extend, tok: item.tok || [], opt: OPT, optState: adam, k: K, noUpdate: false });
+        extend: FPS.extend, tok: item.tok || [], opt: OPT, optState: adam, k: K, noUpdate: false, state: RES });
       const ms = performance.now() - t0;
+      if (RES) await DDv.residentToHost(RES, P, adam);   // 比對用的回讀，不計入時間
       // 比較：損失相對誤差；K 步後的權重最大絕對差（相對於該參數的最大絕對值）
       const lrel = Math.abs(r.loss - refs[K].loss) / Math.abs(refs[K].loss);
       let wmax = 0, wname = '', wscale = 0;

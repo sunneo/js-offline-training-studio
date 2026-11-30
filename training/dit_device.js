@@ -32,25 +32,62 @@ function hostParams(init, cfg) {
 function getParam(P, name) { const m = /^b(\d+)\.(.+)$/.exec(name); return m ? P['b' + m[1]][m[2]] : P[name]; }
 function setParam(P, name, v) { const m = /^b(\d+)\.(.+)$/.exec(name); if (m) P['b' + m[1]][m[2]] = v; else P[name] = v; }
 
-// 一步：回傳 { loss, grads（名稱→Float32Array）, pred（ε̂，N×pd）}，並以 lr 做 SGD 更新主機端參數 P。
+// 顯示卡常駐狀態：參數、Adam 的 m、v 各一組裝置緩衝區，跨步保留在顯示卡上，不在每步重新上傳。只有存檢查點、取樣、比對時才用 residentToHost 回讀。
+const GPU_USAGE = { COPY_SRC: 0x4, COPY_DST: 0x8, STORAGE: 0x80 };
+function residentCreate(device, nn, cfg, P, optState) {
+  const st = { device: device, nn: nn, cfg: cfg, names: paramNames(cfg), p: {}, m: {}, v: {} };
+  const mk = (arr) => {
+    const f = Float32Array.from(arr);
+    const buf = device.createBuffer({ size: Math.max(16, f.byteLength), usage: GPU_USAGE.STORAGE | GPU_USAGE.COPY_SRC | GPU_USAGE.COPY_DST });
+    device.queue.writeBuffer(buf, 0, f);
+    return { buf: buf, n: f.length };
+  };
+  st.names.forEach((nm) => {
+    const p = getParam(P, nm);
+    st.p[nm] = mk(p);
+    st.m[nm] = mk(optState && optState.m && optState.m[nm] ? optState.m[nm] : new Float32Array(p.length));
+    st.v[nm] = mk(optState && optState.v && optState.v[nm] ? optState.v[nm] : new Float32Array(p.length));
+  });
+  return st;
+}
+// 回讀（唯一的顯示卡→主機同步點）：把常駐的 p、m、v 寫回主機的 P 與 optState（同一次提交）
+async function residentToHost(st, P, optState) {
+  const B = st.nn.createBatch(st.device);
+  const specs = [];
+  st.names.forEach((nm) => { specs.push([st.p[nm], st.p[nm].n], [st.m[nm], st.m[nm].n], [st.v[nm], st.v[nm].n]); });
+  const got = await B.read(specs);
+  optState.m = optState.m || {}; optState.v = optState.v || {};
+  st.names.forEach((nm, i) => { setParam(P, nm, got[3 * i]); optState.m[nm] = got[3 * i + 1]; optState.v[nm] = got[3 * i + 2]; });
+  return { P: P, optState: optState };
+}
+
+// 一步（整步在同一個批次：前向、損失、反向、Adam，最後一次回讀）。
+// o.state（residentCreate 產生）：參數與 Adam 狀態留在顯示卡，本步原地更新，不回讀；只有 o.wantGrads 或 noUpdate 時才回讀梯度。
+// 沒有 o.state（舊呼叫方式，例如對拍與取樣）：本步臨時建立常駐狀態、更新後回讀寫回 P 與 o.optState（與舊版同樣的結果，但狀態每步來回）。
+// opt＝'sgd' 時仍在主機端更新（只有 Adam 有常駐版本）。
 async function ditStepDevice(o) {
   const { nn, device, cfg, P, xt, eps, t, lr, extend } = o;
+  const st = o.state || null;
+  if (o.opt === 'sgd' && st) throw new Error('常駐狀態只支援 Adam');
   const N = (cfg.H / cfg.patch) * (cfg.W / cfg.patch), pd = cfg.patch * cfg.patch * (cfg.C || 1), d = cfg.d, Fd = cfg.F, H = cfg.heads, hd = d / H;
   const B = nn.createBatch(device);
   const X = extend(B, 1);
   const up = (a) => B.upload(Float32Array.from(a));
-  const hWpe = up(P.Wpe), hPos = up(P.pos), hWt = up(P.Wt), hGf = up(P.gf), hWout = up(P.Wout);
+  const pr = (nm) => (st ? { buf: st.p[nm].buf, n: st.p[nm].n } : up(getParam(P, nm)));
+  const hWpe = pr('Wpe'), hPos = pr('pos'), hWt = pr('Wt'), hGf = pr('gf'), hWout = pr('Wout');
   const hXt = up(xt), hEps = up(eps), hS = up(sinus(t, d));
   const hOnesD = up(new Array(d).fill(1)), hOnesN = up(new Array(N).fill(1));
-  const onesN1 = hOnesN;   // 1×N 的全 1 列（與 N×1 同一段記憶體，矩陣乘法用的形狀由呼叫端決定）
   // 時間向量：C＝s·Wt（1×d），再廣播到 N×d：Cb＝1ᵀ·C（N×1 · 1×d）
   let C = B.matmul(hS, hWt, 1, d, d);
-  // 文字條件：c＝詞元嵌入的平均（主機端算，空條件＝零向量），再乘 Wc 加到時間向量上
+  // 文字條件：詞元權重列 w（每個位元組一格，值＝出現次數／詞元數；空條件全零）。條件向量＝w·Emb；嵌入表的梯度＝w 的行 · dCv。都在裝置上做，沒有主機端散回。
   const tok = o.tok || [], hasCond = !!cfg.textCond;
-  let hCv = null, hWc = null;
+  let hWrow = null, hWc = null, hCv = null;
   if (hasCond) {
-    const cv = new Float32Array(d); if (tok.length) { for (const tk of tok) for (let j = 0; j < d; j++) cv[j] += P.Emb[tk * d + j]; for (let j = 0; j < d; j++) cv[j] /= tok.length; }
-    hCv = up(cv); hWc = up(P.Wc);
+    const wrow = new Float32Array(256);
+    for (const tk of tok) wrow[tk] += 1 / tok.length;
+    hWrow = up(wrow);
+    hCv = B.matmul(hWrow, pr('Emb'), 1, 256, d);
+    hWc = pr('Wc');
     C = B.axpy(C, B.matmul(hCv, hWc, 1, d, d), 1);
   }
   const Cb = B.matmul(hOnesN, C, N, 1, d);
@@ -59,7 +96,7 @@ async function ditStepDevice(o) {
   const h0 = h;
   const blocks = [];
   for (let l = 0; l < cfg.L; l++) {
-    const b = {}; const bp = (k) => up(P['b' + l][k]);
+    const b = {}; const bp = (k) => pr('b' + l + '.' + k);
     const g1 = bp('g1'), Wq = bp('Wq'), Wk = bp('Wk'), Wv = bp('Wv'), Wo = bp('Wo'), g2 = bp('g2'), Wg = bp('Wg'), Wu = bp('Wu'), Wd = bp('Wd');
     b.hIn = h; b.g1 = g1; b.Wq = Wq; b.Wk = Wk; b.Wv = Wv; b.Wo = Wo; b.g2 = g2; b.Wg = Wg; b.Wu = Wu; b.Wd = Wd;
     b.n1 = B.rmsnorm(h, g1, N, d, EPS);
@@ -113,52 +150,49 @@ async function ditStepDevice(o) {
   grads.pos = dh;
   const dC = B.matmul(hOnesN, dh, 1, N, d);            // 1×d：列加總
   grads.Wt = B.matmul(hS, dC, d, 1, d, { transA: true });   // sᵀ·dC（d×d）
-  let dCv = null;
-  if (hasCond) { grads.Wc = B.matmul(hCv, dC, d, 1, d, { transA: true }); dCv = B.matmul(dC, hWc, 1, d, d, { transB: true }); }   // Wc 的梯度、條件向量的梯度（1×d）
-  // 讀回與優化器。Adam：AdamW 核心（nn.WGSL_ADAMW，與 js-gpgpu 的 adamw 同式，權重衰減為 0）在同一個批次內於顯示卡上更新參數，
-  // 參數、動量、二階動量都以主機陣列上傳、更新後與損失、ε̂、梯度一起在同一次回讀取回。嵌入表的梯度要在主機端由 dCv 散回各詞元，所以留在主機端更新。
-  const names = paramNames(cfg), devNames = names.filter((nm) => nm !== 'Emb');   // 嵌入表的梯度在主機端由 dCv 散回各詞元
+  if (hasCond) {
+    grads.Wc = B.matmul(hCv, dC, d, 1, d, { transA: true });            // Wc 的梯度
+    const dCv = B.matmul(dC, hWc, 1, d, d, { transB: true });            // 條件向量的梯度（1×d）
+    grads.Emb = B.matmul(hWrow, dCv, 256, 1, d);                         // 嵌入表的梯度：第 v 列＝(出現次數／詞元數)·dCv
+  }
+  const names = paramNames(cfg);
   // 空條件（沒有詞元）時，嵌入表與條件投影沒有進入計算圖：參照實作（python/diffusion_cpu.py 的 adam_step）對梯度為 None 的參數直接跳過，
   // 不做動量衰減；這裡同樣跳過，否則 Adam 的 m、v 會在空條件那步被衰減，之後的步數就對不上。
   const skipNoGrad = (nm) => hasCond && tok.length === 0 && (nm === 'Emb' || nm === 'Wc');
-  const adamOn = o.opt === 'adam' && !o.noUpdate;
-  const kk = o.k || 1, adamSt = adamOn ? (o.optState || (o.optState = { m: {}, v: {} })) : null;
-  const updNames = adamOn ? devNames.filter((nm) => !skipNoGrad(nm)) : [];
-  const upd = updNames.map((nm) => {
-    const p = getParam(P, nm), n = p.length;
-    const m = adamSt.m[nm] || new Float32Array(n), v = adamSt.v[nm] || new Float32Array(n);
-    const hp = up(p), hm = up(m), hv = up(v);
-    const uni = new ArrayBuffer(32);
-    new Uint32Array(uni, 0, 1)[0] = n;
-    new Float32Array(uni, 4, 7).set([lr, 0.9, 0.999, 1e-8, 0, 1 - Math.pow(0.9, kk), 1 - Math.pow(0.999, kk)]);   // lr、b1、b2、eps、wd、c1、c2
-    B.dispatchRaw(nn.WGSL_ADAMW, [hp.buf, grads[nm].buf, hm.buf, hv.buf], uni, Math.ceil(n / 64));
-    return { nm: nm, n: n, hp: hp, hm: hm, hv: hv };
-  });
-  const readSpec = [[sq, N * pd], [pred, N * pd]].concat(devNames.map((nm) => [grads[nm], getLen(P, nm)]));
-  if (hasCond) readSpec.push([dCv, d]);
-  const base = readSpec.length;
-  upd.forEach((u) => { readSpec.push([u.hp, u.n], [u.hm, u.n], [u.hv, u.n]); });
+  const adamDev = o.opt === 'adam' && !o.noUpdate;
+  const sgdHost = o.opt !== 'adam' && !o.noUpdate;
+  const wantGrads = !!(o.noUpdate || sgdHost || o.wantGrads);
+  let tmp = null;
+  if (adamDev) {
+    const S = st || (tmp = residentCreate(device, nn, cfg, P, o.optState || (o.optState = { m: {}, v: {} })));
+    const kk = o.k || 1;
+    names.forEach((nm) => {
+      if (skipNoGrad(nm)) return;
+      const p = S.p[nm], m = S.m[nm], v = S.v[nm];
+      // AdamW 核心（nn.WGSL_ADAMW，權重衰減為 0）：參數、m、v 原地更新
+      const ub = new ArrayBuffer(32);
+      new Uint32Array(ub, 0, 1)[0] = p.n;
+      new Float32Array(ub, 4, 7).set([lr, 0.9, 0.999, 1e-8, 0, 1 - Math.pow(0.9, kk), 1 - Math.pow(0.999, kk)]);
+      B.dispatchRaw(nn.WGSL_ADAMW, [p.buf, grads[nm].buf, m.buf, v.buf], ub, Math.ceil(p.n / 64));
+    });
+  }
+  // 讀回：損失（平方誤差總和／(N·pd)）、ε̂；需要時再加梯度（對拍、SGD）
+  const readSpec = [[sq, N * pd], [pred, N * pd]];
+  if (wantGrads) names.forEach((nm) => readSpec.push([grads[nm], getLen(P, nm)]));
   const got = await B.read(readSpec);
   let s = 0; for (let i = 0; i < N * pd; i++) s += got[0][i];
   const loss = s / (N * pd);
   const out = { loss: loss, pred: got[1], grads: {} };
-  devNames.forEach((nm, k) => { out.grads[nm] = got[2 + k]; });
-  if (hasCond) { const gE = new Float32Array(256 * d); if (tok.length) { const dcv = got[2 + devNames.length]; for (const tk of tok) for (let j = 0; j < d; j++) gE[tk * d + j] += dcv[j] / tok.length; } out.grads.Emb = gE; }
-  upd.forEach((u, i) => { const j = base + 3 * i; setParam(P, u.nm, got[j]); adamSt.m[u.nm] = got[j + 1]; adamSt.v[u.nm] = got[j + 2]; });
-  // 其餘參數在主機端更新：嵌入表（Adam 或 SGD）；SGD 的全部參數也在這裡（最小版）
-  if (!o.noUpdate) {
+  if (wantGrads) names.forEach((nm, k) => { out.grads[nm] = got[2 + k]; });
+  if (sgdHost) {
     names.forEach((nm) => {
-      if (skipNoGrad(nm) || updNames.includes(nm)) return;
+      if (skipNoGrad(nm)) return;
       const p = getParam(P, nm), g = out.grads[nm];
-      if (!adamSt) { for (let i = 0; i < p.length; i++) p[i] -= lr * g[i]; }
-      else {
-        const m = adamSt.m[nm] || (adamSt.m[nm] = new Float32Array(p.length)), v = adamSt.v[nm] || (adamSt.v[nm] = new Float32Array(p.length));
-        const c1 = 1 - Math.pow(0.9, kk), c2 = 1 - Math.pow(0.999, kk);
-        for (let i = 0; i < p.length; i++) { m[i] = 0.9 * m[i] + 0.1 * g[i]; v[i] = 0.999 * v[i] + 0.001 * g[i] * g[i]; p[i] -= lr * (m[i] / c1) / (Math.sqrt(v[i] / c2) + 1e-8); }
-      }
+      for (let i = 0; i < p.length; i++) p[i] -= lr * g[i];
       setParam(P, nm, p);
     });
   }
+  if (tmp) await residentToHost(tmp, P, o.optState);
   return out;
 }
 function getLen(P, nm) { return getParam(P, nm).length; }
@@ -290,5 +324,5 @@ function loadCkpt(bundle, o) {
   return { P: P, optState: optState, step: ck.step, cursor: ck.cursor, lossTail: ck.loss_tail || [] };
 }
 
-return { ditStepDevice, ditSampleDevice, hostParams, paramNames, sinus, fingerprintOf, pyDump, packCkpt, loadCkpt };
+return { ditStepDevice, residentCreate, residentToHost, ditSampleDevice, hostParams, paramNames, sinus, fingerprintOf, pyDump, packCkpt, loadCkpt };
 });
