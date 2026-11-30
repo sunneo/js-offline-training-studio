@@ -345,9 +345,51 @@ def _imul(a, b):
     return (a * b) & _M32
 
 
+class JsonlPages:
+    """jsonl 分頁讀取：啟動時只掃一次每行的位移（不把內容讀進記憶體），之後依需要一頁一頁讀。
+    每行一筆 JSON，例如 {"img":[扁平圖陣列],"cap":"描述"}。頁快取有上限，超出就丟最舊的頁。"""
+
+    def __init__(self, path, page=64, max_pages=8):
+        self.path = path
+        self.page = page
+        self.max_pages = max_pages
+        self.offsets = []
+        with open(path, "rb") as f:
+            pos = 0
+            for line in f:
+                if line.strip():
+                    self.offsets.append(pos)
+                pos += len(line)
+        self._cache = {}
+        self._order = []
+
+    def __len__(self):
+        return len(self.offsets)
+
+    def _load_page(self, pg):
+        if pg in self._cache:
+            return self._cache[pg]
+        lo, hi = pg * self.page, min(len(self.offsets), (pg + 1) * self.page)
+        recs = []
+        with open(self.path, "rb") as f:
+            for i in range(lo, hi):
+                f.seek(self.offsets[i])
+                recs.append(json.loads(f.readline().decode("utf-8")))
+        self._cache[pg] = recs
+        self._order.append(pg)
+        while len(self._order) > self.max_pages:
+            self._cache.pop(self._order.pop(0), None)
+        return recs
+
+    def get(self, i):
+        return self._load_page(i // self.page)[i % self.page]
+
+
 class TrainGen:
     """與 core/diffusion_core.js 的 trainItemGen 逐步同式：LCG 抽時間步與描述丟棄、mulberry32＋Box–Muller 抽雜訊（種子 1000·seed＋k＋1）。
-    src：{H,W,C,patch,T,imgs(扁平圖陣列),caps,seeds,textCond,drop,steps,schedule,lr}。next() 回傳第 k 筆（t、xt、eps、tok、lr）。"""
+    src：{H,W,C,patch,T,imgs(扁平圖陣列),caps,seeds,textCond,drop,steps,schedule,lr}；
+    或 src.dataJsonl＝jsonl 檔路徑（每行 {img,cap}），此時圖與描述由 JsonlPages 分頁讀取，工作檔不含資料本體。
+    next() 回傳第 k 筆（t、xt、eps、tok、lr）。"""
 
     def __init__(self, src, dt):
         self.s = src
@@ -356,10 +398,20 @@ class TrainGen:
         self.pd = self.p * self.p * self.C
         self.dt = dt
         self.abar = alpha_bars(job_betas(src))
-        self.useImgs = bool(src.get("imgs"))
+        self.pages = JsonlPages(src["dataJsonl"]) if src.get("dataJsonl") else None
+        self.useImgs = bool(self.pages is not None or src.get("imgs"))
         self.rs = 987654321
         self.k = 0
         self._x0 = {}
+
+    def _nimg(self):
+        return len(self.pages) if self.pages is not None else len(self.s["imgs"])
+
+    def _img(self, idx):
+        return self.pages.get(idx)["img"] if self.pages is not None else self.s["imgs"][idx]
+
+    def _cap(self, idx):
+        return self.pages.get(idx)["cap"] if self.pages is not None else self.s["caps"][idx]
 
     def rnd(self):
         self.rs = (_imul(self.rs, 1664525) + 1013904223) & _M32
@@ -405,11 +457,11 @@ class TrainGen:
         kk = self.k
         self.k += 1
         if self.useImgs:
-            nimg = len(s["imgs"])
+            nimg = self._nimg()
             idx = kk % nimg
             seed = idx + 1
             t = 1 + int(self.rnd() * 99)
-            base = s["imgs"][idx]
+            base = self._img(idx)
         else:
             seeds = s["seeds"]
             seed = seeds[kk % len(seeds)]
@@ -429,7 +481,7 @@ class TrainGen:
         xt = [sa * x0[i] + sb * eps[i] for i in range(len(eps))]
         it = {"t": t, "eps": eps, "xt": xt}
         if s.get("textCond"):
-            cap = s["caps"][kk % len(s["imgs"])]
+            cap = self._cap(kk % self._nimg()) if self.pages is not None else s["caps"][kk % len(s["imgs"])]
             drop = self.rnd() < (0.15 if s.get("drop") is None else s["drop"])
             it["tok"] = [] if (not cap or drop) else list(cap.encode("utf-8"))[:32]
         if s.get("schedule") == "cos":
