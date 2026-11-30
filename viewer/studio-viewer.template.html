@@ -872,10 +872,24 @@ function guidedEntryPanel(){
     if(!useText)wrap.appendChild(h('div',{'class':'warn',text:'這次沒有文字可以教（資料沒有描述或伺服器不支援），所以只能畫不依文字的圖；訓練後輸入的文字會被忽略。'}));
     var nm=h('input',{type:'text',placeholder:'模型名稱（不填會自動取名）','aria-label':'模型名稱',style:'width:220px'});nm.value=S.name;nm.addEventListener('input',function(){S.name=nm.value});
     wrap.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'名稱 '}),nm]));
-    var startBtn=h('button',{type:'button','class':'pri',id:'gdStart',text:'開始訓練',onclick:start});
+    var startBtn=h('button',{type:'button','class':'pri',id:'gdStart',text:'開始訓練',onclick:function(){start()}});
     wrap.appendChild(h('div',{'class':'gd-nav'},[h('button',{type:'button',text:'上一步',onclick:prev}),startBtn]));
     var msg=h('div',{id:'gdMsg','class':'gd-note'}),stat=h('div',{id:'gdStatus','class':'gd-status',role:'status','aria-live':'polite'}),curve=h('div',{}),smp=h('div',{id:'gdSamples'}),prm=h('div',{id:'gdPromptBox'});
     wrap.appendChild(msg);wrap.appendChild(stat);wrap.appendChild(curve);wrap.appendChild(smp);wrap.appendChild(prm);
+    // 累計步數與續訓：列出這台已存檢查點的作業；續訓＝接著訓練指定步數，累計步數＝已訓步數＋再訓步數
+    var ckBox=h('div',{id:'gdCkpt','class':'gd-note'});wrap.appendChild(ckBox);
+    async function loadCkpts(){
+      var r=await api('GET','/api/diffusion/checkpoints');ckBox.textContent='';
+      if(r.ok===false||!r.runs||!r.runs.length){ckBox.textContent='還沒有可續訓的檢查點（訓練完成後會出現，累計步數從這裡算）';return}
+      ckBox.appendChild(h('div',{text:'可續訓的作業（累計步數＝已訓步數）：'}));
+      r.runs.forEach(function(run){
+        var more=h('input',{type:'number',min:'1',value:'500',style:'width:80px','aria-label':'再訓步數'});
+        var b=h('button',{type:'button',text:'從這裡續訓'});
+        b.onclick=function(){var n=parseInt(more.value,10);if(!(n>0)){msg.textContent='再訓步數必須是正整數';return}start({dir:run.dir,more:n})};
+        ckBox.appendChild(h('div',{'class':'gd-line'},[h('span',{text:run.run+'：累計 '+run.trainedSteps+' 步（'+run.checkpoints.length+' 份檢查點）'}),h('span',{text:' 再訓 '}),more,h('span',{text:' 步 '}),b]));
+      });
+    }
+    loadCkpts();
     function promptUI(s){
       prm.textContent='';if(!(s&&s.sampleReady))return;
       var tc=!!s.textCond;
@@ -905,10 +919,11 @@ function guidedEntryPanel(){
         s.samples.groups.forEach(function(g){var box=h('div',{'class':'gd-grp'});if(g.caption)box.appendChild(h('div',{'class':'gd-note',text:'描述「'+g.caption+'」畫的：'}));box.appendChild(thumbs(g.images,96,'取樣圖',C));smp.appendChild(box)})}
       promptUI(s)}
     if(S.run)show(S.run.last,S.run.wall);
-    async function start(){
+    async function start(resumeOpt){
       var dd2=drawData(),tok=++S.pollTok,t0=Date.now();startBtn.disabled=true;msg.textContent='送出中…';S.lastDraw=null;
       var nmv=S.name.trim()||('guided_draw_'+Date.now().toString(36));
       var body={name:nmv,backend:p.backend,steps:(dd2.kind==='shapes'?(S.dsteps||8000):p.draw.steps),sampleK:p.draw.sampleK,guidance:S.guide,images:dd2.images};
+      if(resumeOpt){body.resumeFrom=resumeOpt.dir;body.more=resumeOpt.more;body.steps=resumeOpt.more}
       // 形狀組：16×16、小模型（每區塊加條件、餘弦學習率、嵌入與條件投影初始縮放）——照 scripts/eval 的凍結設定
       if(dd2.kind==='shapes'){body.size=16;body.model={d:32,F:64,heads:2,L:2,patch:1,cEvery:true};body.schedule='cos';body.initScale={Emb:10,Wc:5}}
       if(p.draw.textCond&&dd2.withText>0)body.texts=dd2.texts;
@@ -918,7 +933,7 @@ function guidedEntryPanel(){
       for(;;){await new Promise(function(res){setTimeout(res,500)});if(tok!==S.pollTok)return;
         var s=await api('GET','/api/diffusion/status');S.run.last=s;var fin=s&&s.ok!==false&&s.state!=='running';if(fin)S.run.wall=Date.now()-t0;
         if(tok===S.pollTok&&stat.isConnected)show(s,fin?S.run.wall:null);
-        if(fin||!s||s.ok===false){startBtn.disabled=false;return}}}
+        if(fin||!s||s.ok===false){startBtn.disabled=false;if(fin)loadCkpts();return}}}
     return wrap}
   function step1(){
     var wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'你想訓練什麼？'}));
