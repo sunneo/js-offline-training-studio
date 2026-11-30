@@ -116,6 +116,7 @@ function recordShapes(r, ctx) {
   if (msgs && msgs.some((m) => m && typeof m === 'object' && 'role' in m && 'content' in m)) out.push({ shape: 'conversation', ev: ['messages（role、content）'] });
   if (typeof r.prompt === 'string' && typeof r.response === 'string') out.push({ shape: 'instruct', ev: ['prompt、response'] });
   else if (typeof r.instruction === 'string' && typeof r.output === 'string') out.push({ shape: 'instruct', ev: ['instruction、output'] });
+  else if (typeof r.question === 'string' && typeof r.answer === 'string') out.push({ shape: 'instruct', ev: ['question、answer'] });
   if ('chosen' in r && 'rejected' in r) out.push({ shape: 'preference', ev: ['chosen、rejected'] });
   const tc = ['tool_calls', 'function_call', 'tools', 'functions'].filter((k) => k in r);
   if (tc.length || (msgs && msgs.some((m) => m && deepHas(m.content, '<tool_call>', 2)))) out.push({ shape: 'toolcall', ev: tc.length ? tc : ['<tool_call> 標籤'] });
@@ -142,6 +143,7 @@ function csvShapes(header, ctx) {
   const out = [];
   if (has('prompt') && has('response')) out.push({ shape: 'instruct', ev: ['prompt、response 欄'] });
   if (has('instruction') && has('output')) out.push({ shape: 'instruct', ev: ['instruction、output 欄'] });
+  if (has('question') && has('answer')) out.push({ shape: 'instruct', ev: ['question、answer 欄'] });
   if (has('chosen') && has('rejected')) out.push({ shape: 'preference', ev: ['chosen、rejected 欄'] });
   if (has('tool_calls') || has('function_call')) out.push({ shape: 'toolcall', ev: ['tool_calls 或 function_call 欄'] });
   const textCol = TEXT_KEYS.some((k) => has(k));

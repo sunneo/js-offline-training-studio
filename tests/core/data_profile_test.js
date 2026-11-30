@@ -17,6 +17,7 @@ const CASES = [
   { name: '對話（json 陣列）', files: [full('chat.json', JSON.stringify([{ messages: [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b' }] }]))], primary: 'conversation', ev: 'messages', conf: 'high' },
   { name: '指示與回答（prompt／response）', files: [full('qa.jsonl', jl([{ prompt: '1+1?', response: '2' }, { prompt: '首都', response: '台北' }]))], primary: 'instruct', ev: 'prompt', conf: 'high' },
   { name: '指示與回答（instruction／output）', files: [full('ins.jsonl', jl([{ instruction: '翻譯', output: 'hello' }]))], primary: 'instruct', ev: 'instruction', conf: 'high' },
+  { name: '問答（question／answer）', files: [full('qa2.jsonl', jl([{ question: '1+1?', answer: '2' }, { question: '首都', answer: '台北' }]))], primary: 'instruct', ev: 'question', conf: 'high' },
   { name: '偏好對（chosen／rejected）', files: [full('pref.jsonl', jl([{ prompt: 'p', chosen: 'good', rejected: 'bad' }, { prompt: 'q', chosen: 'g', rejected: 'b' }]))], primary: 'preference', ev: 'chosen', conf: 'high' },
   { name: '工具呼叫（tool_calls 欄位）', files: [full('tc.jsonl', jl([{ prompt: '天氣？', tool_calls: [{ name: 'get_weather' }], response: '晴' }]))], primary: 'toolcall', ev: 'tool_calls', conf: 'high' },
   { name: '工具呼叫（助理內容含 <tool_call> 標籤）', files: [full('tc2.jsonl', jl([{ messages: [{ role: 'user', content: '幾加幾' }, { role: 'assistant', content: '<tool_call>{"name":"add","arguments":{"a":1,"b":2}}</tool_call>' }] }]))], primary: 'toolcall', ev: '<tool_call>', conf: 'high' },
