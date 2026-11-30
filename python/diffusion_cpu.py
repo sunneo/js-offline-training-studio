@@ -403,7 +403,10 @@ class TrainGen:
         self.abar = alpha_bars(job_betas(src))
         self.pages = JsonlPages(src["dataJsonl"]) if src.get("dataJsonl") else None
         self.useImgs = bool(self.pages is not None or src.get("imgs"))
-        self.rs = 987654321
+        # 種子（src.seed，預設 0）：seed 0 時與舊版逐位相同；不同種子改變抽樣亂數與雜訊的種子
+        sd = int(src.get("seed", 0) or 0)
+        self.rs = (987654321 + 7919 * sd) & _M32
+        self.gofs = 100000007 * sd
         self.k = 0
         self._x0 = {}
 
@@ -478,7 +481,7 @@ class TrainGen:
             H_, W_ = self.H, self.W
             gray = [((7 * y + 13 * x + 31 * seed) % 255) / 255.0 - 0.5 for y in range(H_) for x in range(W_)]
             x0 = self._patch_free(gray)
-        eps = self.gauss(1000 * seed + kk + 1, self.N * self.pd)
+        eps = self.gauss(1000 * seed + kk + 1 + self.gofs, self.N * self.pd)
         a = float(self.abar[t])
         sa, sb = math.sqrt(a), math.sqrt(1 - a)
         xt = [sa * x0[i] + sb * eps[i] for i in range(len(eps))]
