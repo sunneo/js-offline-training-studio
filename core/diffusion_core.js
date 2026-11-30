@@ -172,6 +172,9 @@ function trainItemGen(o) {
       if (o.schedule === 'cos') it.lr = o.lr * (0.02 + 0.98 * 0.5 * (1 + Math.cos(Math.PI * kk / o.steps)));
       return it;
     },
+    // 游標（檢查點用）：k 是已產出的筆數，rs 是 LCG 狀態；restore 讓續訓從同一筆接著產生（與 python 的 TrainGen.k／rs 相同意義）
+    state() { return { k: k, rs: rs }; },
+    restore(s) { k = s.k | 0; rs = s.rs >>> 0; },
   };
 }
 

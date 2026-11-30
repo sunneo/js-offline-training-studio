@@ -173,5 +173,103 @@ async function ditSampleDevice(o) {
   return { groups, images: groups[0].images, finite };
 }
 
-return { ditStepDevice, ditSampleDevice, hostParams, paramNames, sinus };
+// ---- 檢查點（與 python/diffusion_ckpt.py 同格式：ckpt.json＋params.f32／opt_m.f32／opt_v.f32，fa-f32 容器，sha256）----
+// 格式、校驗、張量容器都用 core/checkpoint_core.js；指紋（設定雜湊）與 python 的 fingerprint() 逐位相同，兩個後端才能互讀。
+const CK = (typeof module === 'object' && module.exports) ? require('../core/checkpoint_core.js') : (typeof self !== 'undefined' ? self : globalThis).FaCheckpointCore;
+
+// 與 python json.dumps(obj, sort_keys=True, ensure_ascii=False) 同樣的輸出（逗號後空一格、冒號後空一格、鍵排序）
+function pyDump(v) {
+  if (v === null || v === undefined) return 'null';
+  if (typeof v === 'boolean') return v ? 'true' : 'false';
+  if (typeof v === 'number') return String(v);
+  if (typeof v === 'string') return JSON.stringify(v);
+  if (Array.isArray(v)) return '[' + v.map(pyDump).join(', ') + ']';
+  return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ': ' + pyDump(v[k])).join(', ') + '}';
+}
+const sha256Str = (s) => CK.sha256(new TextEncoder().encode(s));
+
+// 設定指紋：欄位與預設值同 python/diffusion_cpu.py 的 diffusion_ckpt.fingerprint（不含總步數；cos 排程時含）
+function fingerprintOf(job, cfg) {
+  const src = job.src || {}, f = {};
+  Object.keys(cfg).forEach((k) => { f['cfg.' + k] = cfg[k]; });
+  f.T = job.T === undefined ? 100 : parseInt(job.T, 10);
+  f.sched = job.sched === undefined ? null : job.sched;
+  f.pred = cfg.pred === undefined ? null : cfg.pred;
+  f.lr = job.lr === undefined ? null : job.lr;
+  f.opt = job.opt === undefined ? 'sgd' : job.opt;
+  f.batch = job.batch === undefined ? 1 : parseInt(job.batch, 10);
+  f.dtype = job.dtype === undefined ? null : job.dtype;
+  f.src = {};
+  ['H', 'W', 'C', 'patch', 'T', 'textCond', 'drop', 'schedule'].forEach((k) => { f.src[k] = src[k] === undefined ? null : src[k]; });
+  if (src.schedule === 'cos' || job.sched === 'cos') f.total_steps = parseInt(src.steps || 0, 10);
+  return { fields: f, hash: sha256Str(pyDump(f)) };
+}
+
+// 打包：o = { P（主機端參數）, optState（{m,v}，可沒有）, optKind, lr, cfg, job, step, cursor（{k, rs, lines, prefix_bytes, prefix_sha}）, lossTail }
+function packCkpt(o) {
+  const names = paramNames(o.cfg).slice().sort();
+  const zeros = (nm) => new Float32Array(getParam(o.P, nm).length);
+  const pick = (store, nm) => (store && store[nm]) ? store[nm] : zeros(nm);
+  const tens = (fn) => names.map((nm) => ({ name: nm, data: fn(nm) }));
+  const files = {
+    'params.f32': CK.encodeTensors(tens((nm) => getParam(o.P, nm))),
+    'opt_m.f32': CK.encodeTensors(tens((nm) => pick(o.optState && o.optState.m, nm))),
+    'opt_v.f32': CK.encodeTensors(tens((nm) => pick(o.optState && o.optState.v, nm))),
+  };
+  const sha = {};
+  Object.keys(files).forEach((fn) => { sha[fn] = CK.sha256(files[fn]); });
+  const fp = fingerprintOf(o.job, o.cfg);
+  const lines = Math.max(1, o.cursor.lines | 0);
+  const ckpt = {
+    format: 'fa-ckpt', version: 1, kind: 'diffusion', step: o.step, epoch: Math.floor((o.cursor.k | 0) / lines), dtype: 'float32',
+    cursor: o.cursor, rng: { algo: 'lcg', rs: o.cursor.rs >>> 0 },
+    optimizer: { kind: o.optKind || 'sgd', lr: o.lr, step: o.step }, data_sha256: o.cursor.prefix_sha,
+    compat: fp.fields, produced_by: { backend: 'cudaweb-device', script: 'training/dit_device.js' },
+    loss_tail: (o.lossTail || []).slice(-50), eval_check: null, missing_files: [],
+    fingerprint: fp.hash, names: names, sha256: sha,
+  };
+  return { ckpt: ckpt, files: files };
+}
+
+// 讀出：格式、sha256、設定指紋任一不符就拒絕（訊息列出不同的欄位）。回傳 { P, optState, step, cursor, lossTail }。
+// 舊版（只有 fingerprint_fields、沒有 compat）補成現在的欄位；與 python/diffusion_ckpt.py 的 migrate_legacy 規則相同
+function migrateLegacy(ck) {
+  if (ck.compat !== undefined) return ck;
+  const cur = ck.cursor || {}, compat = ck.fingerprint_fields || {};
+  ck.compat = compat;
+  if (ck.data_sha256 === undefined) ck.data_sha256 = cur.prefix_sha === undefined ? null : cur.prefix_sha;
+  if (ck.optimizer === undefined) ck.optimizer = { kind: compat.opt === undefined ? 'sgd' : compat.opt, lr: compat.lr === undefined ? null : compat.lr, step: ck.step };
+  if (ck.produced_by === undefined) ck.produced_by = { backend: 'legacy' };
+  if (ck.loss_tail === undefined) ck.loss_tail = [];
+  if (ck.eval_check === undefined) ck.eval_check = null;
+  if (ck.missing_files === undefined) ck.missing_files = [];
+  return ck;
+}
+
+function loadCkpt(bundle, o) {
+  const ck = migrateLegacy(bundle.ckpt);
+  const v = CK.validateCkptJson(ck);
+  if (!v.ok) throw new Error('檢查點格式不合：' + v.errors.join('；'));
+  const sums = CK.verifyChecksums(bundle);
+  if (!sums.ok) throw new Error('檢查點拒絕載入：' + sums.bad.join('、'));
+  const fp = fingerprintOf(o.job, o.cfg);
+  if (ck.fingerprint !== fp.hash) {
+    const old = ck.compat || ck.fingerprint_fields || {};
+    const diff = Object.keys(Object.assign({}, old, fp.fields)).filter((k) => pyDump(old[k]) !== pyDump(fp.fields[k])).sort();
+    throw new Error('設定雜湊不符，拒絕續訓（不同的欄位：' + diff.join('、') + '）');
+  }
+  const P = {}, optState = { m: {}, v: {} };
+  const pm = CK.decodeTensors(bundle.files['params.f32']), mm = CK.decodeTensors(bundle.files['opt_m.f32']), vv = CK.decodeTensors(bundle.files['opt_v.f32']);
+  const byName = (arr) => { const out = {}; arr.forEach((t) => { out[t.name] = t.data; }); return out; };
+  const pb = byName(pm), mb = byName(mm), vb = byName(vv);
+  ck.names.forEach((nm) => {
+    const m = /^b(\d+)\.(.+)$/.exec(nm);
+    if (m) { P['b' + m[1]] = P['b' + m[1]] || {}; P['b' + m[1]][m[2]] = Float32Array.from(pb[nm]); }
+    else P[nm] = Float32Array.from(pb[nm]);
+    optState.m[nm] = Float32Array.from(mb[nm]); optState.v[nm] = Float32Array.from(vb[nm]);
+  });
+  return { P: P, optState: optState, step: ck.step, cursor: ck.cursor, lossTail: ck.loss_tail || [] };
+}
+
+return { ditStepDevice, ditSampleDevice, hostParams, paramNames, sinus, fingerprintOf, pyDump, packCkpt, loadCkpt };
 });
