@@ -720,6 +720,8 @@
                         const reset = () => { DF.records = []; DF.error = null; DF.samples = null; DF.trainImages = trainImages; DF.dataKind = dataKind; DF.textCond = textCond; DF.captions = captions; DF.promptCaptions = promptCaps; DF.cfg = spec.cfg; DF.P = null; DF.weights = null; DF.guidance = guidance; };
                         if (body.resumeFrom) { resumeFrom = String(body.resumeFrom); resumeMore = parseInt(body.more, 10) || 0; if (resumeMore <= 0) return bad(400, '續訓要再訓練的步數 more 必須是正整數'); }
                         if (Array.isArray(body.ckptAt)) ckptAt = body.ckptAt.map((x) => parseInt(x, 10)).filter((x) => x > 0);
+                        // 每步批次（預設 8，但不超過圖片張數；沒有圖片（seeds 合成）就 1）。舊的工作檔沒有 batch 欄位，python 端仍用 1，照舊載入
+                        const diffBatch = (spec.srcJob && Array.isArray(spec.srcJob.imgs) && spec.srcJob.imgs.length) ? Math.max(1, Math.min(8, spec.srcJob.imgs.length)) : 1;
                         if (backend === 'cudaweb' && (resumeFrom || ckptAt.length)) return bad(409, '顯示卡端的存檔與續訓還沒完成（缺口），請改用 cpu-py');
                         if (backend === 'cudaweb') {
                             if (spec.cfg.cEvery) return bad(409, '每區塊加條件（cEvery）目前只在處理器端（cpu-py）實作，顯示卡端還沒有，請改用 cpu-py');
@@ -747,7 +749,7 @@
                         }
                         // cpu-py：工作檔交給主行程（llm_full_cpu.py 的 diffusion 區塊）；訓練後送出權重，之後的取樣（/api/diffusion/sample）從它開始
                         if (!h.desktop) return bad(400, NOT_DESKTOP);
-                        const r = await callHost('studio_llmfull_start', { name, job: { diffusion: { cfg: spec.cfg, lr: spec.lr, opt: spec.opt, items: [], src: spec.srcJob, init: spec.init, dtype: 'float32', sample: { k: 10, n: sampleN, seed: 3, guidance: guidance, prompts: promptToks }, emit_weights: true, T: spec.cfg.T, ckpt_at: ckptAt }, steps: spec.steps, cfg: spec.cfg, lr: spec.lr, wd: 0, clip: 1, seed: 7 }, rows: [], masks: null, initB64: null, resumeJobId: null, diffusionResumeFrom: resumeFrom, diffusionMore: resumeMore }, 60000);
+                        const r = await callHost('studio_llmfull_start', { name, job: { diffusion: { cfg: spec.cfg, lr: spec.lr, opt: spec.opt, items: [], src: Object.assign({}, spec.srcJob, { steps: spec.steps * diffBatch }), init: spec.init, dtype: 'float32', sample: { k: 10, n: sampleN, seed: 3, guidance: guidance, prompts: promptToks }, emit_weights: true, T: spec.cfg.T, ckpt_at: ckptAt, batch: diffBatch }, steps: spec.steps, cfg: spec.cfg, lr: spec.lr, wd: 0, clip: 1, seed: 7 }, rows: [], masks: null, initB64: null, resumeJobId: null, diffusionResumeFrom: resumeFrom, diffusionMore: resumeMore }, 60000);
                         if (r.ok === false) return bad(409, r.error);
                         DF.state = 'running'; DF.backend = 'cpu-py'; DF.name = name; DF.jobId = r.jobId; DF.ckptDir = r.ckptDir || null; reset();
                         log('擴散（cpu-py）開始：' + name + '，' + (resumeFrom ? '從檢查點續訓再 ' + resumeMore + ' 步' : spec.steps + ' 步') + (textCond ? '，有文字條件' : ''));
