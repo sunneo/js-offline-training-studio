@@ -129,7 +129,11 @@ async function ditStepDevice(o) {
   if (!o.noUpdate) {
     // 優化器：SGD（預設）或 Adam（β1 0.9、β2 0.999、ε 1e-8，沒有權重衰減；狀態由呼叫端用 o.optState 帶著走，o.k 是第幾步，從 1 起）
     const st = o.opt === 'adam' ? (o.optState || (o.optState = { m: {}, v: {} })) : null, kk = o.k || 1;
+    // 空條件（沒有詞元）時，嵌入表與條件投影沒有進入計算圖：參照實作（python/diffusion_cpu.py 的 adam_step）對梯度為 None 的參數直接跳過，
+    // 不做動量衰減；這裡同樣跳過，否則 Adam 的 m、v 會在空條件那步被衰減，之後的步數就對不上。
+    const skipNoGrad = (nm) => hasCond && tok.length === 0 && (nm === 'Emb' || nm === 'Wc');
     names.forEach((nm) => {
+      if (skipNoGrad(nm)) return;
       const p = getParam(P, nm), g = out.grads[nm];
       if (!st) { for (let i = 0; i < p.length; i++) p[i] -= lr * g[i]; }
       else {

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>DiT 顯示卡整步訓練對拍</title>
+</head>
+<body>
+<h1>DiT 顯示卡整步訓練對拍（真 Chrome WebGPU）</h1>
+<p>同一份工作檔（ai-temp/dit-gpu/job6.json，同種子、同資料、同初始權重）：顯示卡端 training/dit_device.js 的 ditStepDevice（前向、損失、反向於同一批次，步末一次回讀；Adam 在主機端更新，β1 0.9、β2 0.999、ε 1e-8、無權重衰減），逐步與 PyTorch CPU（python/diffusion_cpu.py，float64）比較：損失相對誤差、K 步後的權重最大絕對差。每一步記錄時間（含回讀）。</p>
+<pre id="out">執行中…</pre>
+<script>
+const __src = {}, __cache = {};
+// 解析 require：相對路徑照檔案位置；'js-gpgpu/…' 對到伺服器根目錄（SRC）；其他裸名（如 crypto）瀏覽器沒有，丟錯由呼叫端的 try 接住
+function resolveReq(rel, base) {
+  if (rel.startsWith('js-gpgpu/')) return new URL('/js-gpgpu/' + rel.slice('js-gpgpu/'.length), location.origin).href;
+  if (/^\.\.?\//.test(rel)) return new URL(rel, base).href;
+  return null;
+}
+async function prefetchMod(url) {
+  if (__src[url] !== undefined) return;
+  __src[url] = await (await fetch(url, { cache: 'no-store' })).text();
+  const re = /require\(\s*['"]([^'"]+)['"]\s*\)/g;
+  let m;
+  while ((m = re.exec(__src[url])) !== null) { const u = resolveReq(m[1], url); if (u) await prefetchMod(u); }
+}
+function evalMod(url) {
+  if (__cache[url] !== undefined) return __cache[url];
+  const mod = { exports: {} };
+  __cache[url] = mod.exports;
+  const req = (rel) => { const u = resolveReq(rel, url); if (!u) throw new Error('瀏覽器沒有模組：' + rel); return evalMod(u); };
+  // eslint-disable-next-line no-new-func
+  new Function('module', 'exports', 'require', __src[url])(mod, mod.exports, req);
+  __cache[url] = mod.exports;
+  return mod.exports;
+}
+async function loadMod(url) { await prefetchMod(url); return evalMod(url); }
+</script>
+<script type="module">
+(async () => {
+  const out = { navigator_gpu: !!navigator.gpu, steps: [], ok: true };
+  const log = (s) => { document.getElementById('out').textContent = s; };
+  const f32 = (a) => Float32Array.from(a);
+  try {
+    const base = location.href;
+    const NN = await loadMod(new URL('../../../js-gpgpu/ops/nn_ops.js', base).href);
+    const DDv = await loadMod(new URL('../../training/dit_device.js', base).href);
+    const FPS = await loadMod(new URL('../../training/full_param_step_device.js', base).href);
+    // ?opt=sgd：對照組（SGD 沒有 Adam 對近零梯度的符號放大，用來分辨「浮點雜訊被放大」與「真的算錯」）；預設 adam
+    const OPT = new URLSearchParams(location.search).get('opt') === 'sgd' ? 'sgd' : 'adam';
+    out.opt = OPT;
+    const job = await (await fetch('data/' + (OPT === 'sgd' ? 'job_sgd6.json' : 'job6.json'), { cache: 'no-store' })).json();
+    const cfg = job.cfg;
+    const gp = await NN.getDevice(navigator);
+    out.device_reason = gp.dev ? '' : gp.reason;
+    if (!gp.dev) throw new Error('沒有 WebGPU 裝置：' + gp.reason);
+    const dev = gp.dev;
+    out.adapter_note = 'navigator.gpu 可用；介面卡名稱未讀取（見 nn_ops 的 nnBackendInfo）';
+    // PyTorch 參考：每個 K 的損失與 K 步後的權重
+    const refs = {};
+    for (let K = 1; K <= 6; K++) {
+      const txt = await (await fetch('data/' + (OPT === 'sgd' ? 'refsgd_k' : 'ref_k') + K + '.jsonl', { cache: 'no-store' })).text();
+      const lines = txt.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+      const st = lines.find((l) => l.step === K);
+      const w = lines.find((l) => l.event === 'weights');
+      refs[K] = { loss: st.loss, init: w.init };
+    }
+    // 名稱對應：'bL.x' → init.blocks[L].x；其餘是頂層鍵
+    const refArr = (init, nm) => { const m = /^b(\d+)\.(.+)$/.exec(nm); return Array.from(m ? init.blocks[+m[1]][m[2]] : init[nm]); };
+    const names = DDv.paramNames(cfg);
+    const P = DDv.hostParams(job.init, cfg);
+    const adam = { m: {}, v: {} };
+    for (let K = 1; K <= 6; K++) {
+      const item = job.items[K - 1];
+      const t0 = performance.now();
+      const r = await DDv.ditStepDevice({ nn: NN, device: dev, cfg, P, xt: f32(item.xt), eps: f32(item.eps), t: item.t, lr: job.lr,
+        extend: FPS.extend, tok: item.tok || [], opt: OPT, optState: adam, k: K, noUpdate: false });
+      const ms = performance.now() - t0;
+      // 比較：損失相對誤差；K 步後的權重最大絕對差（相對於該參數的最大絕對值）
+      const lrel = Math.abs(r.loss - refs[K].loss) / Math.abs(refs[K].loss);
+      let wmax = 0, wname = '', wscale = 0;
+      for (const nm of names) {
+        const mb = /^b(\d+)\.(.+)$/.exec(nm);
+        const dv = Array.from(mb ? P['b' + mb[1]][mb[2]] : P[nm]);
+        const rv = refArr(refs[K].init, nm);
+        if (dv.length !== rv.length) throw new Error('長度不符：' + nm);
+        for (let i = 0; i < rv.length; i++) { const e = Math.abs(dv[i] - rv[i]); if (e > wmax) { wmax = e; wname = nm; } wscale = Math.max(wscale, Math.abs(rv[i])); }
+      }
+      out.steps.push({ K, t: item.t, tok_len: (item.tok || []).length, loss_dev: r.loss, loss_torch: refs[K].loss, loss_rel: lrel,
+        param_max_abs_diff: wmax, param_worst: wname, param_max_abs_value: wscale, ms_device_incl_readback: +ms.toFixed(1) });
+      log(JSON.stringify(out, null, 1));
+    }
+    out.done = true;
+    out.ok = out.steps.every((s) => s.loss_rel <= 1e-3);
+    log(JSON.stringify(out, null, 1));
+  } catch (e) {
+    out.error = String((e && e.stack) || e);
+    out.ok = false;
+    log(JSON.stringify(out, null, 1));
+  }
+})();
+</script>
+</body>
+</html>
