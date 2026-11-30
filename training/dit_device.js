@@ -115,29 +115,44 @@ async function ditStepDevice(o) {
   grads.Wt = B.matmul(hS, dC, d, 1, d, { transA: true });   // sᵀ·dC（d×d）
   let dCv = null;
   if (hasCond) { grads.Wc = B.matmul(hCv, dC, d, 1, d, { transA: true }); dCv = B.matmul(dC, hWc, 1, d, d, { transB: true }); }   // Wc 的梯度、條件向量的梯度（1×d）
-  // 讀回：損失（平方誤差總和／(N·pd)）、ε̂、各梯度
+  // 讀回與優化器。Adam：AdamW 核心（nn.WGSL_ADAMW，與 js-gpgpu 的 adamw 同式，權重衰減為 0）在同一個批次內於顯示卡上更新參數，
+  // 參數、動量、二階動量都以主機陣列上傳、更新後與損失、ε̂、梯度一起在同一次回讀取回。嵌入表的梯度要在主機端由 dCv 散回各詞元，所以留在主機端更新。
   const names = paramNames(cfg), devNames = names.filter((nm) => nm !== 'Emb');   // 嵌入表的梯度在主機端由 dCv 散回各詞元
+  // 空條件（沒有詞元）時，嵌入表與條件投影沒有進入計算圖：參照實作（python/diffusion_cpu.py 的 adam_step）對梯度為 None 的參數直接跳過，
+  // 不做動量衰減；這裡同樣跳過，否則 Adam 的 m、v 會在空條件那步被衰減，之後的步數就對不上。
+  const skipNoGrad = (nm) => hasCond && tok.length === 0 && (nm === 'Emb' || nm === 'Wc');
+  const adamOn = o.opt === 'adam' && !o.noUpdate;
+  const kk = o.k || 1, adamSt = adamOn ? (o.optState || (o.optState = { m: {}, v: {} })) : null;
+  const updNames = adamOn ? devNames.filter((nm) => !skipNoGrad(nm)) : [];
+  const upd = updNames.map((nm) => {
+    const p = getParam(P, nm), n = p.length;
+    const m = adamSt.m[nm] || new Float32Array(n), v = adamSt.v[nm] || new Float32Array(n);
+    const hp = up(p), hm = up(m), hv = up(v);
+    const uni = new ArrayBuffer(32);
+    new Uint32Array(uni, 0, 1)[0] = n;
+    new Float32Array(uni, 4, 7).set([lr, 0.9, 0.999, 1e-8, 0, 1 - Math.pow(0.9, kk), 1 - Math.pow(0.999, kk)]);   // lr、b1、b2、eps、wd、c1、c2
+    B.dispatchRaw(nn.WGSL_ADAMW, [hp.buf, grads[nm].buf, hm.buf, hv.buf], uni, Math.ceil(n / 64));
+    return { nm: nm, n: n, hp: hp, hm: hm, hv: hv };
+  });
   const readSpec = [[sq, N * pd], [pred, N * pd]].concat(devNames.map((nm) => [grads[nm], getLen(P, nm)]));
   if (hasCond) readSpec.push([dCv, d]);
+  const base = readSpec.length;
+  upd.forEach((u) => { readSpec.push([u.hp, u.n], [u.hm, u.n], [u.hv, u.n]); });
   const got = await B.read(readSpec);
   let s = 0; for (let i = 0; i < N * pd; i++) s += got[0][i];
   const loss = s / (N * pd);
   const out = { loss: loss, pred: got[1], grads: {} };
   devNames.forEach((nm, k) => { out.grads[nm] = got[2 + k]; });
   if (hasCond) { const gE = new Float32Array(256 * d); if (tok.length) { const dcv = got[2 + devNames.length]; for (const tk of tok) for (let j = 0; j < d; j++) gE[tk * d + j] += dcv[j] / tok.length; } out.grads.Emb = gE; }
-  // SGD（主機端）
+  upd.forEach((u, i) => { const j = base + 3 * i; setParam(P, u.nm, got[j]); adamSt.m[u.nm] = got[j + 1]; adamSt.v[u.nm] = got[j + 2]; });
+  // 其餘參數在主機端更新：嵌入表（Adam 或 SGD）；SGD 的全部參數也在這裡（最小版）
   if (!o.noUpdate) {
-    // 優化器：SGD（預設）或 Adam（β1 0.9、β2 0.999、ε 1e-8，沒有權重衰減；狀態由呼叫端用 o.optState 帶著走，o.k 是第幾步，從 1 起）
-    const st = o.opt === 'adam' ? (o.optState || (o.optState = { m: {}, v: {} })) : null, kk = o.k || 1;
-    // 空條件（沒有詞元）時，嵌入表與條件投影沒有進入計算圖：參照實作（python/diffusion_cpu.py 的 adam_step）對梯度為 None 的參數直接跳過，
-    // 不做動量衰減；這裡同樣跳過，否則 Adam 的 m、v 會在空條件那步被衰減，之後的步數就對不上。
-    const skipNoGrad = (nm) => hasCond && tok.length === 0 && (nm === 'Emb' || nm === 'Wc');
     names.forEach((nm) => {
-      if (skipNoGrad(nm)) return;
+      if (skipNoGrad(nm) || updNames.includes(nm)) return;
       const p = getParam(P, nm), g = out.grads[nm];
-      if (!st) { for (let i = 0; i < p.length; i++) p[i] -= lr * g[i]; }
+      if (!adamSt) { for (let i = 0; i < p.length; i++) p[i] -= lr * g[i]; }
       else {
-        const m = st.m[nm] || (st.m[nm] = new Float32Array(p.length)), v = st.v[nm] || (st.v[nm] = new Float32Array(p.length));
+        const m = adamSt.m[nm] || (adamSt.m[nm] = new Float32Array(p.length)), v = adamSt.v[nm] || (adamSt.v[nm] = new Float32Array(p.length));
         const c1 = 1 - Math.pow(0.9, kk), c2 = 1 - Math.pow(0.999, kk);
         for (let i = 0; i < p.length; i++) { m[i] = 0.9 * m[i] + 0.1 * g[i]; v[i] = 0.999 * v[i] + 0.001 * g[i] * g[i]; p[i] -= lr * (m[i] / c1) / (Math.sqrt(v[i] / c2) + 1e-8); }
       }
