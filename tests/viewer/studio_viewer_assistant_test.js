@@ -18,7 +18,9 @@ check('收合按鈕會切換內容區與 aria-expanded', /tog\.onclick=function\
 check('沒有助理核心（window.FaGuideAssistant）時顯示說明，不拋錯', /window\.FaGuideAssistant/.test(block) && /助理核心未載入/.test(block) && /if\(!CA\)\{/.test(block));
 check('沒有接上 AI（window.FaGuideAskAI 缺）時明說「沒有接上 AI，用規則判斷」', /window\.FaGuideAskAI/.test(block) && /沒有接上 AI，用規則判斷/.test(block));
 check('線上模式：有預覽區（將送出的內容）與「同意送出」勾選，沒勾就不呼叫 AI', /id:'gdAIPreview'/.test(block) && /同意送出/.test(block) && /id:'gdAIConsent'/.test(block) && /online&&!consent\.checked/.test(block));
-check('預覽來自核心的 previewFor（截短樣本），線上模式才顯示', /CA\.previewFor\(AI\.files,'online'\)/.test(block) && /if\(!\(rOn\.checked&&AI\.files\.length\)\)/.test(block));
+check('逐字預覽：預覽來自核心的 outboundFor（與送出的字串同一套流程），線上模式才顯示；文字改動也會重算', /CA\.outboundFor\(sendArgs\(txt\.value\)\)/.test(block) && /if\(!rOn\.checked\)\{prev\.style\.display='none'/.test(block) && /txt\.addEventListener\('input',refreshPreview\)/.test(block));
+check('逐字預覽：送出前先算一次預覽，送出的每一段都與預覽逐字比對，不同就不送出', /pv=await CA\.outboundFor\(args\)/.test(block) && /if\(!pv\[i\]\|\|pv\[i\]!==p\)/.test(block) && /throw new Error\('預覽與送出內容不同'\)/.test(block));
+check('逐字預覽：隱私說明寫明「原樣送出、只有這些」，離線不送出', /原樣送給線上 AI，只有這些，不含其他資料/.test(block) && /離線模式不送出任何內容/.test(block));
 check('離線模式有說明資料不離開本機', /離線（資料不離開本機）/.test(block));
 check('大檔不整個讀：文字檔只讀前 8 KB，截斷後切到最後一個換行，圖片只量尺寸', /f\.slice\(0,8192\)/.test(block) && /lastIndexOf\('\\n'\)/.test(block) && /imgSize\(f\)/.test(block));
 check('選檔案或資料夾：資料夾用 webkitdirectory，一次最多 200 個', /webkitdirectory:true/.test(block) && /slice\(0,200\)/.test(block));

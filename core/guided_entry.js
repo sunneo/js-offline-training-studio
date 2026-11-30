@@ -88,6 +88,7 @@ const TOPICS = [
 const ABILITIES = [
   { id: 'think', label: '先想再答', desc: '先寫出思考過程，再給答案' },
   { id: 'tool', label: '會用工具', desc: '學會呼叫函式，再用工具結果回答' },
+  { id: 'classify', label: '文字分類', desc: '輸入一段文字，輸出一個類別標籤（資料要有文字欄與標籤欄）；與其他能力不併用' },
 ];
 const METHODS = [
   { id: 'sft', label: '基礎', desc: '照範例學（目前可開始）', wired: true },
@@ -102,13 +103,15 @@ function formatFor(topic, abilities) {
   if (topic === 'vlm') return 'vlm';
   if (topic === 'draw') return 'diffusion';
   const a = new Set(abilities || []);
+  if (a.has('classify')) return 'classify';
   if (a.has('think') && a.has('tool')) return 'think_toolcall';
   if (a.has('tool')) return 'toolcall';
   if (a.has('think')) return 'think_answer';
   return 'chat';
 }
-const FORMAT_LABEL = { chat: '一般對話', think_answer: '先想再答', toolcall: '會用工具', think_toolcall: '先想再用工具再答', vlm: '看圖說話', diffusion: '畫圖' };
+const FORMAT_LABEL = { chat: '一般對話', think_answer: '先想再答', toolcall: '會用工具', think_toolcall: '先想再用工具再答', vlm: '看圖說話', diffusion: '畫圖', classify: '文字分類' };
 const FORMAT_FLOW = {
+  classify: '輸入文字 → 輸出類別標籤（資料：文字欄＋標籤欄；訓練走基礎的語言模型路由，不另加分類頭）',
   chat: '使用者問題 → 助理回答',
   think_answer: '使用者問題 → 思考 → 最後回答',
   toolcall: '使用者問題 → 呼叫工具 → 工具結果 → 最後回答',
@@ -238,12 +241,13 @@ function planGuided(sel) {
   const methodsIn = (s.methods && s.methods.length ? s.methods : ['sft']).filter((x) => METHODS.some((m) => m.id === x));
   if (!methodsIn.length) return { ok: false, topic: topic, error: '訓練方式請選基礎、偏好對比或獎勵其中之一' };
   const format = formatFor(topic.id, abilities);
+  const classifyNote = abilities.indexOf('classify') >= 0 && abilities.length > 1 ? '文字分類與其他能力不併用：只用文字分類，其餘能力忽略' : null;
   const moeOn = topic.id === 'lm' && !!s.moe;
   const moe = moeOn ? { experts: 2, k: 1, aux: 0.01 } : null;
   const mc = s.caps && s.caps.moe;
   const moeCpu = !!(mc && mc.cpuPy), moeGpu = !!(mc && mc.cudaweb);
   const routeWired = moeOn ? (moeCpu || moeGpu) : true; // 依伺服器實況帶出，不寫死
-  const notes = [];
+  const notes = classifyNote ? [classifyNote] : [];
   if (topic.id === 'vlm') notes.push(findNode(TREE, 'vlm').note);
   if (moeOn && !routeWired) notes.push(MOE_NOTE);
   if (moeOn && routeWired && !moeGpu) notes.push(MOE_CPU_NOTE);

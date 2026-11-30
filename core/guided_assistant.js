@@ -20,6 +20,7 @@ const LEAVES = [
   { id: 'lm.think', label: '先想再答（語言模型）', sel: { topic: 'lm', abilities: ['think'] } },
   { id: 'lm.tool', label: '會用工具（語言模型）', sel: { topic: 'lm', abilities: ['tool'] } },
   { id: 'lm.think_tool', label: '先想再用工具再答（語言模型）', sel: { topic: 'lm', abilities: ['think', 'tool'] } },
+  { id: 'lm.classify', label: '文字分類（語言模型）', sel: { topic: 'lm', abilities: ['classify'] } },
   { id: 'vlm', label: '看圖說話', sel: { topic: 'vlm', abilities: [] } },
   { id: 'draw', label: '畫圖', sel: { topic: 'draw', abilities: [] } },
 ];
@@ -36,6 +37,8 @@ const RULES = {
   toolcall: [['lm.tool', 4, '資料含工具呼叫，適合會用工具的訓練'], ['lm.think_tool', 2, '工具呼叫資料若也要先想再答，要同時選兩者']],
   think: [['lm.think', 4, '助理內容含思考標記，適合先想再答'], ['lm.chat', 1, '也可當一般對話，但不學思考格式']],
   captioned_image: [['vlm', 3, '資料是圖加描述，適合看圖說話'], ['draw', 2, '圖配文字可以用來訓練畫圖（最小版）']],
+  // 文字加標籤是分類資料：不能再被提議成一般對話（先前會退到 plain_text → 一般對話）
+  classify: [['lm.classify', 4, '資料是文字加類別標籤，適合文字分類訓練'], ['lm.chat', 1, '也可當一般對話，但不學分類的標籤']],
   plain_text: [['lm.chat', 2, '資料是一般文字，沒有問答結構，只能當一般語料，效果不保證']],
   image_only: [['draw', 2, '只有圖片沒有描述，只能畫不依文字的圖']],
 };
@@ -45,6 +48,7 @@ const PURPOSE = [
   { re: /畫圖|畫出|文字生圖|圖片生成/, leaf: 'draw', why: '畫圖' },
   { re: /工具|函式|function|呼叫/i, leaf: 'lm.tool', why: '工具' },
   { re: /思考|先想|推理|推論/, leaf: 'lm.think', why: '先想再答' },
+  { re: /分類|類別|標籤|歸類/, leaf: 'lm.classify', why: '分類' },
   { re: /對話|聊天|問答/, leaf: 'lm.chat', why: '對話' },
 ];
 const AGREE = /^\s*(好|是|對|可以|確認|沒問題|ok|yes)/i;
@@ -270,6 +274,17 @@ async function assistantTurn(args) {
   return analyze(a, st, askAI, userText, timeoutMs);
 }
 
+// 逐字預覽：assistantTurn 在有 AI 時會依序送出的每一段提示（字串，逐字）。
+// 做法：同一個 assistantTurn，但 askAI 只把提示記下來、不送出（回覆給空字串，之後的結果不用）。
+// 提示只由輸入決定（資料摘要、使用者的話、選項與順序），所以這裡得到的字串就是實際送出的字串。
+// 送出端要比對：第 i 次實際送出的字串必須等於這裡的第 i 段，否則取消送出。
+async function outboundFor(args) {
+  const sent = [];
+  const rec = (p) => { sent.push(String(p)); return ''; };
+  await assistantTurn(Object.assign({}, args || {}, { askAI: rec }));
+  return sent;
+}
+
 // 送出預覽：online 時回傳「將送給線上 AI 的確切內容」（側寫加截短樣本），offline 時說明資料不離開本機
 function clipTo(str, max) {
   const s = String(str);
@@ -308,5 +323,5 @@ function previewFor(files, mode) {
   return outboundPreview(profile, samples, mode);
 }
 
-return { LEAVES, TREE_OF, RULES, candidates, mergePurpose, buildChoicePrompt, parseChoice, askChoice, assistantTurn, outboundPreview, previewFor, MAX_TRIES, MAX_SAMPLES, MAX_CHARS, CLARIFY_ALL };
+return { LEAVES, TREE_OF, RULES, candidates, mergePurpose, buildChoicePrompt, outboundFor, parseChoice, askChoice, assistantTurn, outboundPreview, previewFor, MAX_TRIES, MAX_SAMPLES, MAX_CHARS, CLARIFY_ALL };
 });

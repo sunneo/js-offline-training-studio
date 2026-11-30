@@ -193,9 +193,9 @@ const wantChat = () => '一般對話（語言模型）';
     assert.strictEqual(s2.proposal.leafId, 'lm.chat');
     const s3 = await A.assistantTurn({ userText: '不是', state: s2.state, caps: CAPS });
     assert.strictEqual(s3.proposal, null); assert.strictEqual(s3.state.phase, 'clarify');
-    assert.ok(/請回答一個字母/.test(s3.message) && /G\. 以上都不是／我再說明/.test(s3.message), s3.message);
+    assert.ok(/請回答一個字母/.test(s3.message) && /H\. 以上都不是／我再說明/.test(s3.message), s3.message);
   });
-  await check('狀態機：澄清題回答字母 A 直接提議一般對話；亂答會重問；G 轉為文字說明', async () => {
+  await check('狀態機：澄清題回答字母 A 直接提議一般對話；亂答會重問；H 轉為文字說明', async () => {
     const s1 = await A.assistantTurn({ userText: '', files: THINK, caps: CAPS, askAI: null });
     const s2 = await A.assistantTurn({ userText: '不是', state: s1.state, caps: CAPS });
     const s2b = await A.assistantTurn({ userText: '不是', state: s2.state, caps: CAPS });
@@ -203,7 +203,7 @@ const wantChat = () => '一般對話（語言模型）';
     assert.strictEqual(bad.state.phase, 'clarify'); assert.ok(/沒有看懂/.test(bad.message));
     const ok = await A.assistantTurn({ userText: 'A', state: s2b.state, caps: CAPS });
     assert.strictEqual(ok.proposal.leafId, 'lm.chat');
-    const txt = await A.assistantTurn({ userText: 'G', state: s2b.state, caps: CAPS });
+    const txt = await A.assistantTurn({ userText: 'H', state: s2b.state, caps: CAPS });
     assert.strictEqual(txt.state.phase, 'idle'); assert.ok(/用文字說明/.test(txt.message));
   });
   await check('狀態機：候選為空（未知資料、也沒說目的）＝直接澄清題，不硬猜', async () => {
@@ -249,6 +249,65 @@ const wantChat = () => '一般對話（語言模型）';
   await check('送出預覽：previewFor 從檔案片段取樣本（前幾行），圖片不送內容', () => {
     const p = A.previewFor([file('a.jsonl', jl([{ prompt: '1', response: '2' }, { prompt: '3', response: '4' }])), { name: 'b.png', size: 10 }], 'online');
     assert.strictEqual(p.items, 2); assert.ok(p.text.indexOf('"prompt":"1"') >= 0);
+  });
+
+  // ---- 文字分類節點（側寫、規則、引導入口能力） ----
+  const G = require(path.join(__dirname, '../../core/guided_entry.js'));
+  const CLS = () => [file('cls.jsonl', jl([{ text: '球隊獲勝', label: 'sports' }, { text: '股市下跌', label: 'finance' }]))];
+  await check('分類：文字加標籤的 jsonl 側寫為文字分類（不退成純文字）', async () => {
+    const p = D.profileData(CLS());
+    assert.strictEqual(p.primary, 'classify', p.primary);
+    assert.ok(p.shapes.some((s) => s.id === 'classify' && s.evidence.some((e) => /label/.test(e))));
+  });
+  await check('分類：csv 有文字欄與標籤欄也是文字分類', async () => {
+    const p = D.profileData([file('cls.csv', 'text,label\n球隊獲勝,sports\n股市下跌,finance\n')]);
+    assert.strictEqual(p.primary, 'classify', p.primary);
+  });
+  await check('分類：同時有 prompt／response 的資料仍是指示與回答，不被分類搶走', async () => {
+    const p = D.profileData([file('x.jsonl', jl([{ text: 'a', label: 'b', prompt: 'p', response: 'r' }]))]);
+    assert.strictEqual(p.primary, 'instruct', p.primary);
+  });
+  await check('分類：助理不再把分類資料提議成一般對話（規則，不用 AI）', async () => {
+    const r = await A.assistantTurn({ userText: '', files: CLS(), caps: CAPS, askAI: null });
+    assert.ok(r.proposal, r.message);
+    assert.strictEqual(r.proposal.leafId, 'lm.classify', r.message);
+  });
+  await check('分類：使用者說「分類」的目的指向文字分類', async () => {
+    const r = await A.assistantTurn({ userText: '我要做文字分類', files: CLS(), caps: CAPS, askAI: null });
+    assert.ok(r.proposal && r.proposal.leafId === 'lm.classify', r.message);
+  });
+  await check('引導入口：文字分類是能力之一，格式與名稱正確；與其他能力併用會說明只用分類', async () => {
+    assert.ok(G.ABILITIES.some((a) => a.id === 'classify'));
+    assert.strictEqual(G.formatFor('lm', ['classify']), 'classify');
+    const p = G.planGuided({ topic: 'lm', abilities: ['classify'] });
+    assert.strictEqual(p.ok, true); assert.strictEqual(p.formatLabel, '文字分類');
+    const q = G.planGuided({ topic: 'lm', abilities: ['classify', 'think'] });
+    assert.ok(q.notes.some((n) => /不併用/.test(n)), JSON.stringify(q.notes));
+  });
+
+  // ---- 逐字預覽：outboundFor 的每一段必須與實際送出的字串逐字相同 ----
+  const VERB = [
+    ['問答檔＋說明', { userText: '我有這份資料想拿來訓練', files: [file('qa.jsonl', jl([{ question: '1+1?', answer: '2' }]))], caps: CAPS }, '一般對話（語言模型）'],
+    ['分類檔＋說明', { userText: '幫我做文字分類', files: CLS(), caps: CAPS }, '文字分類（語言模型）'],
+    ['只有說明（沒有檔案）', { userText: '我想做一個會算數學的模型', files: null, caps: CAPS }, '以上都不是'],
+  ];
+  for (const [label, args, target] of VERB) {
+    await check('逐字預覽：' + label + '（預覽的每一段與實際送出的字串逐字相同）', async () => {
+      const pv = await A.outboundFor(args);
+      // 有候選才會問 AI（三種排序都可能送出）；沒有候選就直接澄清、不送任何內容，預覽也應該是空的
+      assert.ok(pv.length === 3 || pv.length === 0, '預覽應有 3 段或 0 段，實際 ' + pv.length);
+      const oracleFn = oracle(() => target);
+      const sent = [];
+      await A.assistantTurn(Object.assign({}, args, { askAI: async (p) => { sent.push(p); return oracleFn(p); } }));
+      if (pv.length === 0) { assert.strictEqual(sent.length, 0, '預覽是空的，實際卻送出了 ' + sent.length + ' 次'); return; }
+      assert.ok(sent.length >= 2, '至少送出 2 次（兩次一致才算）：' + sent.length);
+      sent.forEach((p, i) => assert.strictEqual(p, pv[i], '第 ' + (i + 1) + ' 次送出的字串與預覽不同'));
+      assert.ok(pv.every((p) => p.indexOf(String(args.userText)) >= 0), '每一段都帶使用者的原話');
+    });
+  }
+  await check('逐字預覽：沒有可送出的內容時是空的', async () => {
+    const pv = await A.outboundFor({ userText: '', files: null, caps: CAPS });
+    assert.deepStrictEqual(pv, []);
   });
 
   console.log('\n' + (pass + fail) + ' 項：' + pass + ' 通過，' + fail + ' 失敗');

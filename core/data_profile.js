@@ -6,11 +6,12 @@
 
 const KIND_OF_EXT = { jsonl: 'jsonl', ndjson: 'jsonl', json: 'json', csv: 'csv', txt: 'txt', md: 'txt', png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', bmp: 'image', wav: 'audio', mp3: 'audio', flac: 'audio', ogg: 'audio', m4a: 'audio' };
 const KIND_LABEL = { jsonl: 'jsonl', json: 'json', csv: 'csv', txt: '文字（txt）', image: '圖片', audio: '音訊', other: '其他' };
-const SHAPE_LABEL = { conversation: '對話', instruct: '指示與回答', preference: '偏好對', toolcall: '工具呼叫', think: '思考加答案', captioned_image: '圖加描述', plain_text: '純文字語料', image_only: '純圖片（無描述）', unknown: '未知' };
-const PRIORITY = ['toolcall', 'preference', 'conversation', 'instruct', 'think', 'captioned_image', 'plain_text', 'image_only'];
+const SHAPE_LABEL = { conversation: '對話', instruct: '指示與回答', preference: '偏好對', toolcall: '工具呼叫', think: '思考加答案', classify: '文字分類（文字加標籤）', captioned_image: '圖加描述', plain_text: '純文字語料', image_only: '純圖片（無描述）', unknown: '未知' };
+const PRIORITY = ['toolcall', 'preference', 'conversation', 'instruct', 'think', 'classify', 'captioned_image', 'plain_text', 'image_only'];
 const CONF_RANK = { high: 3, mid: 2, low: 1 };
 const CONF_TEXT = { high: '高信心', mid: '中信心', low: '低信心' };
 const TEXT_KEYS = ['text', 'caption', 'description'];
+const CLS_TEXT_KEYS = ['text', 'sentence'], CLS_LABEL_KEYS = ['label', 'category', 'class'];
 const IMG_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
 
 function baseOf(name) { return String(name == null ? '' : name).replace(/\\/g, '/').split('/').pop(); }
@@ -125,6 +126,8 @@ function recordShapes(r, ctx) {
   if ('image' in r) out.push({ shape: 'captioned_image', ev: ['image 欄位'] });
   else if (ctx.hasImages && ['file', 'image', 'name', 'path'].some((k) => typeof r[k] === 'string' && IMG_EXT.test(r[k])) && TEXT_KEYS.some((k) => typeof r[k] === 'string'))
     out.push({ shape: 'captioned_image', ev: ['file 與描述欄位（對照表配圖片檔）'] });
+  // 文字加類別標籤（分類）：有文字欄與標籤欄，且前面沒有問答、對話、偏好、工具等更具體的形態
+  if (!out.length && CLS_TEXT_KEYS.some((k) => typeof r[k] === 'string') && CLS_LABEL_KEYS.some((k) => r[k] != null && r[k] !== '')) out.push({ shape: 'classify', ev: ['文字欄與標籤欄（label／category／class）'] });
   if (!out.length && typeof r.text === 'string') out.push({ shape: 'plain_text', ev: ['text 欄位'] });
   return out;
 }
@@ -149,6 +152,7 @@ function csvShapes(header, ctx) {
   const textCol = TEXT_KEYS.some((k) => has(k));
   if (has('image') && textCol) out.push({ shape: 'captioned_image', ev: ['image 欄與描述欄'] });
   else if (ctx.hasImages && ['file', 'filename', 'image', 'name', 'path'].some((k) => has(k)) && textCol) out.push({ shape: 'captioned_image', ev: ['檔名欄與描述欄（對照表配圖片檔）'] });
+  if (!out.length && CLS_TEXT_KEYS.some(has) && CLS_LABEL_KEYS.some(has)) out.push({ shape: 'classify', ev: ['文字欄與標籤欄（label／category／class）'] });
   if (!out.length && has('text')) out.push({ shape: 'plain_text', ev: ['text 欄'] });
   return out;
 }

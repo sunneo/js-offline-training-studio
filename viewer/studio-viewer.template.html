@@ -1170,11 +1170,18 @@ function assistantPanel(){
   body.appendChild(h('div',{},[okBtn,noBtn]));body.appendChild(log);
   function say(t){log.appendChild(h('div',{text:String(t)}));while(log.childNodes.length>14)log.removeChild(log.firstChild)}
   function setButtons(on){okBtn.style.display=on?'':'none';noBtn.style.display=on?'':'none'}
-  function refreshPreview(){
-    if(!(rOn.checked&&AI.files.length)){prev.style.display='none';consentRow.style.display='none';return}
-    var p=CA.previewFor(AI.files,'online');prev.textContent=p.notice+'\n\n'+p.text;prev.style.display='';consentRow.style.display='';
+  /* 逐字預覽：CA.outboundFor 算出的每一段提示就是實際會送出的字串（同一套流程，只是不送）。送出時每一次都要與預覽逐字相同，不同就取消。 */
+  function sendArgs(text){var caps=(window.FaGuidedCaps&&window.FaGuidedCaps())||null;return {userText:text,files:AI.fresh?AI.files:null,caps:caps,state:AI.fresh?null:AI.state}}
+  function showPreview(list){
+    var body=list.length?list.map(function(p,i){return '【第 '+(i+1)+' 段】\n'+p}).join('\n\n'):'（這次不會送出任何內容：沒有檔案，也沒有可以判斷的說明）';
+    prev.textContent='線上模式：下面每一段會原樣送給線上 AI，只有這些，不含其他資料。離線模式不送出任何內容。\n\n'+body;prev.style.display='';consentRow.style.display='';
   }
-  rOff.onchange=refreshPreview;rOn.onchange=refreshPreview;
+  var pvSeq=0;
+  function refreshPreview(){
+    if(!rOn.checked){prev.style.display='none';consentRow.style.display='none';return}
+    var seq=++pvSeq;CA.outboundFor(sendArgs(txt.value)).then(function(list){if(seq===pvSeq)showPreview(list)});
+  }
+  rOff.onchange=refreshPreview;rOn.onchange=refreshPreview;txt.addEventListener('input',refreshPreview);
   function blobText(b){return b.text?b.text():new Promise(function(res,rej){var r=new FileReader();r.onload=function(){res(String(r.result))};r.onerror=function(){rej(r.error)};r.readAsText(b)})}
   function imgSize(f){return new Promise(function(res){var u=URL.createObjectURL(f),im=new Image();im.onload=function(){res({width:im.naturalWidth,height:im.naturalHeight});URL.revokeObjectURL(u)};im.onerror=function(){res({});URL.revokeObjectURL(u)};im.src=u})}
   function readOne(f){
@@ -1200,12 +1207,16 @@ function assistantPanel(){
   async function go(text){
     if(AI.busy)return;AI.busy=true;sendBtn.disabled=true;
     try{
-      var online=rOn.checked,fn=window.FaGuideAskAI,askAI=null;
+      var online=rOn.checked,fn=window.FaGuideAskAI,askAI=null,args=sendArgs(text);
       if(online&&!consent.checked)say('還沒勾「同意送出」，這次不呼叫線上 AI，改用規則判斷。');
       else if(typeof fn!=='function')say('沒有接上 AI，用規則判斷。');
-      else askAI=fn;
-      var caps=(window.FaGuidedCaps&&window.FaGuidedCaps())||null;
-      var r=await CA.assistantTurn({userText:text,files:AI.fresh?AI.files:null,caps:caps,askAI:askAI,state:AI.fresh?null:AI.state});
+      else if(online){
+        /* 線上：先算出逐字的提示並顯示；實際送出的每一段都要與預覽逐字相同，否則取消這一次（改用規則判斷） */
+        var pv=await CA.outboundFor(args),k=0;showPreview(pv);
+        askAI=function(p){var i=k++;if(!pv[i]||pv[i]!==p){say('送出的內容與預覽不同，這次不送出（改用規則判斷）。');throw new Error('預覽與送出內容不同')}return fn(p)};
+      }
+      else{prev.style.display='none';askAI=fn}
+      var r=await CA.assistantTurn(Object.assign(args,{askAI:askAI}));
       AI.fresh=false;AI.state=r.state;
       (r.tried||[]).forEach(function(t){say('AI 第 '+t.attempt+' 次：'+t.status+(t.reason?'（'+t.reason+'）':'')+(t.letter?'，選 '+t.letter:''))});
       say(r.message);
