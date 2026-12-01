@@ -1,5 +1,9 @@
 # 變更記錄
 
+## 標示（2026-12-01）
+
+- `training/dit_device.js`、`core/diffusion_core.js`：自設計的最小 DiT（RMSNorm、SwiGLU、時間向量加到 token），**舊實作，非移植，不作為對外主張，預設不用**。移植版在 js-gpgpu（`ops/pixart_cpu.js`、`ops/pixart_load.js`，來源 diffusers v0.35.2）。搬到 legacy/ 待接線後再做。
+
 ## 未發布（工作中）
 
 - `training/dit_device.js`：參數、Adam 的 m、v 改為顯示卡常駐（`residentCreate`），跨步保留在裝置緩衝區；整步（前向、損失、反向、AdamW 核心）在同一批次，每步只回讀損失與 ε̂；`residentToHost` 才回讀參數與狀態（存檢查點、取樣、比對）。嵌入表的梯度與條件向量改在裝置上算（矩陣乘），不再由主機散回。舊呼叫方式（沒有 `state`）仍可用。

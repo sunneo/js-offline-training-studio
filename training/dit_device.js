@@ -1,3 +1,6 @@
+// 【舊實作，非移植，不作為對外主張，預設不用】本檔是自設計的最小 DiT（RMSNorm、SwiGLU、時間向量加到每個 token），不是 diffusers 的移植。
+// 對外說明與產品路徑請改用移植版（js-gpgpu ops/pixart_cpu.js、ops/pixart_load.js，來源：diffusers v0.35.2 PixArtTransformer2DModel，Apache-2.0）。
+// 保留原因：現有測試與頁面仍引用本檔，待移植版接上整步訓練後再搬到 legacy/。
 (function (root, factory) { if (typeof module === 'object' && module.exports) module.exports = factory(); else (root.FaDitDevice = factory()); })(typeof self !== 'undefined' ? self : this, function () {
 'use strict';
 // P7 最小 DiT 的裝置端一步（前向＋反向＋SGD），批次 API。結構與 python/diffusion_cpu.py 相同：
