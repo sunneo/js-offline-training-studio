@@ -1,5 +1,11 @@
 # 變更記錄
 
+## 擴散 JS 移植版的檢查點與續訓（2026-12-01）
+
+- js-port 後端現在可存檢查點（自動每 10%、`ckptAt`、最終 `fin_`）與續訓：檔案由主行程寫到 `diffusion-ckpt/<名稱>-js/`（`studio_diffusion_ckpt_write／read`）。v2 檢查點另帶 `exact.f64`（權重、AdamW 一階與二階矩、EMA 的 Float64 原值），所以 JS 內「2 步存檔＋續 1 步」與「一次跑 3 步」的權重、m、v、EMA 與衰減步數計數逐位相同（`tests/core/diffusion_port_core_test.js`、`tests/host/diffusion_route_test.js`）；f32 檔仍供 python 與其他後端互讀。EMA 衰減依步數計數，續訓時還原。
+- 瀏覽器端沒有 Node crypto 時，sha256 改用 asset_core 的純 JS 版（`DCo.setSha`）。
+- 測試不再寫死 Python 3.10：找有 torch 的 python，沒有就略過並說明；`studio_host.test.js` 的假 cp 補 `execFile`（仍有 4 項既有失敗：六種後端清單含 cudaweb 的預期、匯出環境的 Windows 路徑）。
+
 ## 擴散（畫圖）切換到 diffusers 移植版（2026-12-01）
 
 - 產品的擴散路徑改為**移植自 diffusers v0.35.2**（Apache-2.0）的 PixArtTransformer2DModel、DDPMScheduler、DDIMScheduler、EMAModel 與官方訓練範例的迴圈：`core/diffusion_port_core.js`（接線，呼叫 js-gpgpu ≥ 1.8.0 的 `ops/pixart_*.js`）；cpu-py 後端是 `python/diffusion_port_job.py`（呼叫 `python/vendor/diffusers_port`，diffusers 0.35.2 原樣）。

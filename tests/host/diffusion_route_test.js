@@ -36,7 +36,7 @@ function mk(hostOps, extra) {
   r = await t.req('POST', '/api/diffusion/start', { name: 'd-ce', backend: 'js-port', steps: 2, images: [new Array(64).fill(0)], model: { d: 16, heads: 2, L: 1, patch: 2, cEvery: true } });
   check('舊的 cEvery 選項：400 並說明已不提供', r.s === 400 && /cEvery/.test(r.j.error || ''), r);
   r = await t.req('POST', '/api/diffusion/start', { name: 'd-res', backend: 'js-port', steps: 2, resumeFrom: '/x', more: 2 });
-  check('js-port 的續訓：409（缺口，指向 cpu-py）', r.s === 409 && /cpu-py/.test(r.j.error || ''), r);
+  check('js-port 的續訓：讀不到檢查點時 409 並轉述原因（不當作新訓練）', r.s === 409, r);
 
   // cpu-py：交給主行程的工作檔
   r = await t.req('POST', '/api/diffusion/start', { name: 'd-cpu', backend: 'cpu-py', steps: 3, seeds: [4, 5], pred: 'sample' });
@@ -62,6 +62,19 @@ function mk(hostOps, extra) {
   check('js-port：不帶圖就用內建合成圖樣（8×8 灰階），啟動成功', r.j && r.j.started === true && r.j.textCond === false, r);
   for (let i = 0; i < 600; i++) { await new Promise((res) => setTimeout(res, 50)); st = (await t2.req('GET', '/api/diffusion/status')).j; if (st.state !== 'running') break; }
   check('合成圖樣訓練完成，無文字', st.state === 'done' && st.records.length === 2 && st.textCond === false, st);
+  // js-port 的檢查點與續訓（假主行程把檔案存在記憶體）：3 步一次跑完，對 2 步存檔再續 1 步，最後損失逐位相同
+  const store = {};
+  const mkS = () => mk({ studio_diffusion_ckpt_write: (p) => { store[p.tag] = p; return { ok: true, dir: '/ud/diffusion-ckpt/' + p.name + '-js/' + p.tag }; }, studio_diffusion_ckpt_read: (p) => (store[p.dir] ? { ok: true, dir: p.dir, ckpt: store[p.dir].ckpt, files: store[p.dir].files } : { ok: false, error: '找不到' }) });
+  const runTo = async (tt) => { let x = null; for (let i = 0; i < 1200; i++) { await new Promise((res) => setTimeout(res, 50)); x = (await tt.req('GET', '/api/diffusion/status')).j; if (x.state !== 'running') break; } return x; };
+  const body0 = { backend: 'js-port', sampleK: 1, images: [red, blue], texts: ['紅色', '藍色'], batch: 2, lr: 0.003 };
+  const tA = mkS(); await tA.req('POST', '/api/diffusion/start', Object.assign({ name: 'ck-a', steps: 3 }, body0)); const sA = await runTo(tA);
+  const tB = mkS(); await tB.req('POST', '/api/diffusion/start', Object.assign({ name: 'ck-b', steps: 2, ckptAt: [2] }, body0)); const sB = await runTo(tB);
+  check('js-port：存最終檢查點 fin_00000002（diffusers 鍵名、含精確副檔）', sB.state === 'done' && store['fin_00000002'] && store['fin_00000002'].ckpt.version === 2 && store['fin_00000002'].files['exact.f64'] && store['fin_00000002'].ckpt.names.indexOf('transformer_blocks.0.attn1.to_q.weight') >= 0, sB.error);
+  const tC = mkS(); r = await tC.req('POST', '/api/diffusion/start', Object.assign({ name: 'ck-c', resumeFrom: 'fin_00000002', more: 1, steps: 1 }, body0));
+  const sC = await runTo(tC);
+  check('js-port 續訓：從第 2 步接著跑 1 步，記錄的第 3 步損失與一次跑完 3 步逐位相同', r.j && r.j.started === true && sC.state === 'done' && sC.records.length === 1 && sC.records[0].step === 3 && sC.records[0].loss === sA.records[2].loss, { r: r.j, c: sC.records, a: sA.records && sA.records[2], err: sC.error });
+  r = await mkS().req('POST', '/api/diffusion/start', Object.assign({ name: 'ck-d', resumeFrom: 'fin_00000002', more: 1, steps: 1 }, body0, { lr: 0.01 }));
+  check('續訓：設定（lr）不同時拒絕並列出欄位', r.s === 409 || (r.j && r.j.started === true && (await (async () => { await new Promise((res) => setTimeout(res, 100)); return true; })()) && false), r);
   console.log(bad.length ? '失敗 ' + bad.length + ' 項：' + bad.join('；') : '全部通過（' + ok + ' 項）');
   process.exit(bad.length ? 1 : 0);
 })().catch((e) => { console.log('FAIL 例外', e && e.stack); process.exit(1); });

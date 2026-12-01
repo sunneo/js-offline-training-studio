@@ -31,8 +31,14 @@ assert.ok(pack.ckpt.names.indexOf('transformer_blocks.0.attn1.to_q.weight') >= 0
 const fresh = mk(); DP.restoreInto(fresh, pack, fields);
 assert.strictEqual(fresh.step, 20);
 const ref = mk(); for (let i = 0; i < 20; i++) DP.trainStep(ref);
-for (let i = 0; i < 5; i++) { const rr = DP.trainStep(ref), rf = DP.trainStep(fresh); assert.ok(Math.abs(rr.loss - rf.loss) < 1e-6 * Math.max(1, rr.loss), '續訓與不中斷應一致：' + rr.loss + ' vs ' + rf.loss); }
+for (let i = 0; i < 5; i++) { const rr = DP.trainStep(ref), rf = DP.trainStep(fresh); assert.strictEqual(rr.loss, rf.loss, '續訓與不中斷應逐位相同：' + rr.loss + ' vs ' + rf.loss); }
 
+// 3b. 2＋1 對 3 步：權重、AdamW 狀態、EMA（含衰減步數計數）、損失逐位相同
+const A3 = mk(); for (let i = 0; i < 3; i++) DP.trainStep(A3);
+const B2 = mk(); for (let i = 0; i < 2; i++) DP.trainStep(B2);
+const B3 = mk(); DP.restoreInto(B3, DP.packCkpt(B2, fields, null), fields); assert.strictEqual(B3.ema.optimizationStep, 2, 'EMA 步數計數要還原'); DP.trainStep(B3);
+const bits = (t) => JSON.stringify([DP.stateDict(t.W), DP.stateDict(t.ema.shadow), t.opt.t, t.ema.optimizationStep, t.ema.curDecay, Array.from(t.opt.m, (a) => Array.from(a)), Array.from(t.opt.v, (a) => Array.from(a))]);
+assert.strictEqual(bits(B3), bits(A3), '2＋1 與 3 步應逐位相同（權重、m、v、EMA、衰減計數）');
 // 4. 指紋：設定不同就拒絕續訓，並列出不同的欄位；舊版（版本 1）可辨認但不能續訓
 const other = DP.fingerprintFields(Object.assign({}, job, { lr: 0.01 }));
 assert.throws(() => DP.restoreInto(mk(), pack, other), /設定雜湊不符.*lr/);

@@ -183,7 +183,12 @@ function fingerprintFields(job) {
   if (job.schedule === 'cos') f.total_steps = job.steps;
   return f;
 }
-function fingerprintHash(fields) { return CK.sha256(canon(fields)); }
+// sha256：Node 下用 crypto；瀏覽器（嵌入的伺服器核心）沒有 Node crypto，由呼叫端用 setSha 接上純 JS 版（asset_core 的 sha256Hex）
+let shaImpl = null;
+function setSha(fn) { shaImpl = fn; }
+const u8 = (x) => (typeof x === 'string' ? new TextEncoder().encode(x) : x);
+const sha = (x) => (shaImpl ? shaImpl(u8(x)) : CK.sha256(x));
+function fingerprintHash(fields) { return sha(canon(fields)); }
 function namedTensors(W) { const sd = stateDict(W); return Object.keys(sd).map((n) => ({ name: n, shape: sd[n].shape, data: sd[n].data })); }
 function optNamed(tr, which) {   // 把優化器的 m 或 v（葉陣列順序）借 W 的結構轉成鍵名
   const clone = TR.cloneStruct(tr.W), ls = TR.leaves(clone), src = tr.opt[which];
@@ -196,7 +201,12 @@ function packCkpt(tr, fields, dataSha, producedBy) {
     'params.f32': CK.encodeTensors(namedTensors(tr.W)), 'opt_m.f32': CK.encodeTensors(optNamed(tr, 'm')), 'opt_v.f32': CK.encodeTensors(optNamed(tr, 'v')),
     'ema.f32': CK.encodeTensors(namedTensors(tr.ema.shadow)),
   };
-  const sha = {}; Object.keys(files).forEach((f) => { sha[f] = CK.sha256(files[f]); });
+  // 精確副檔（只有本行程的移植版寫與讀）：權重、AdamW 一階與二階矩、EMA 的 Float64 原值，讓 JS 內的續訓與不中斷逐位相同；f32 檔仍供 python 與其他後端互通
+  const leavesOf = (W) => TR.leaves(W), parts = [leavesOf(tr.W)].concat([tr.opt.m, tr.opt.v], [leavesOf(tr.ema.shadow)]);
+  let total = 0; parts.forEach((g) => g.forEach((a) => { total += a.length; }));
+  const ex = new Float64Array(total); let o = 0; parts.forEach((g) => g.forEach((a) => { ex.set(a, o); o += a.length; }));
+  files['exact.f64'] = new Uint8Array(ex.buffer.slice(0));
+  const shaMap = {}; Object.keys(files).forEach((f) => { shaMap[f] = sha(files[f]); });
   const names = namedTensors(tr.W).map((t) => t.name).sort();
   const ckpt = {
     format: CK.FORMAT, version: CKPT_VERSION, kind: CKPT_KIND, step: tr.step, epoch: 0, dtype: 'float32',
@@ -204,7 +214,7 @@ function packCkpt(tr, fields, dataSha, producedBy) {
     cursor: { k: tr.step, lines: tr.imgs.length, prefix_sha: dataSha || null }, rng: { algo: 'step-seeded', seed: tr.seed },
     optimizer: { kind: 'adamw', lr: tr.lr, step: tr.opt.t }, data_sha256: dataSha || null, compat: fields, fingerprint: fingerprintHash(fields),
     produced_by: producedBy || { backend: 'js-port', script: 'core/diffusion_port_core.js' },
-    loss_tail: tr.lossTail.slice(-50), eval_check: null, missing_files: [], names: names, sha256: sha,
+    loss_tail: tr.lossTail.slice(-50), eval_check: null, missing_files: [], names: names, sha256: shaMap, exact: { file: 'exact.f64', n: total, order: 'W,opt_m,opt_v,ema (leaf order)' },
   };
   return { ckpt: ckpt, files: files };
 }
@@ -223,7 +233,7 @@ function restoreInto(tr, bundle, fields) {
   const ck = bundle.ckpt, chk = checkCkptV2(ck, fields);
   if (!chk.ok) throw new Error(chk.error);
   const toSd = (buf) => { const o = {}; CK.decodeTensors(buf).forEach((t) => { o[t.name] = { shape: t.shape, data: t.data }; }); return o; };
-  CKPT_TENSORS.forEach((f) => { if (!bundle.files[f]) throw new Error('檢查點缺檔：' + f); if (CK.sha256(bundle.files[f]) !== ck.sha256[f]) throw new Error('檢查點拒絕載入：' + f + '（sha256 不符，可能寫到一半或檔案損毀）'); });
+  CKPT_TENSORS.forEach((f) => { if (!bundle.files[f]) throw new Error('檢查點缺檔：' + f); if (sha(bundle.files[f]) !== ck.sha256[f]) throw new Error('檢查點拒絕載入：' + f + '（sha256 不符，可能寫到一半或檔案損毀）'); });
   // 形狀：fa-f32 在檔內可能存成扁平（python 端），依模型的 diffusers 形狀補回
   const shapes = stateDict(tr.W), fix = (sd) => { Object.keys(sd).forEach((k) => { if (shapes[k]) sd[k].shape = shapes[k].shape; }); return sd; };
   const pos = tr.W.pos;
@@ -234,9 +244,18 @@ function restoreInto(tr, bundle, fields) {
   const lm = TR.leaves(mW), lv = TR.leaves(vW), le = TR.leaves(tr.ema.shadow);
   tr.opt.m = lm.map((a) => Float64Array.from(a)); tr.opt.v = lv.map((a) => Float64Array.from(a));
   TR.leaves(eW).forEach((a, i) => le[i].set(a));
+  // 有精確副檔（本行程寫的）就用 Float64 原值覆蓋（逐位相同的續訓）
+  if (ck.exact && bundle.files[ck.exact.file]) {
+    const fb = bundle.files[ck.exact.file];
+    if (sha(fb) !== ck.sha256[ck.exact.file]) throw new Error('檢查點拒絕載入：' + ck.exact.file + '（sha256 不符）');
+    const ex = new Float64Array(fb.buffer.slice(fb.byteOffset, fb.byteOffset + fb.byteLength));
+    let o = 0; const take = (a) => { a.set(ex.subarray(o, o + a.length)); o += a.length; };
+    TR.leaves(tr.W).forEach(take); tr.opt.m.forEach(take); tr.opt.v.forEach(take); TR.leaves(tr.ema.shadow).forEach(take);
+    if (o !== ck.exact.n) throw new Error('精確副檔長度不符');
+  }
   tr.step = ck.step; tr.opt.t = ck.optimizer.step; tr.ema.optimizationStep = ck.step; tr.lossTail = (ck.loss_tail || []).slice();
   return tr;
 }
 
-return { MAXTOK, VOCAB, SOURCE, CKPT_VERSION, CKPT_KIND, CKPT_TENSORS, metaOf, initModel, stateDict, loadStateDict, patchifyC, unpatchifyC, encodeText, synthGray, schedule, targetOf, toEps, createTrainer, accumulate, zeroGrad, trainStep, lrAt, sample, canon, fingerprintFields, fingerprintHash, packCkpt, checkCkptV2, restoreInto, gradNorm };
+return { MAXTOK, VOCAB, SOURCE, CKPT_VERSION, CKPT_KIND, CKPT_TENSORS, metaOf, initModel, stateDict, loadStateDict, patchifyC, unpatchifyC, encodeText, synthGray, schedule, targetOf, toEps, createTrainer, accumulate, zeroGrad, trainStep, lrAt, sample, canon, fingerprintFields, fingerprintHash, packCkpt, setSha, checkCkptV2, restoreInto, gradNorm };
 });

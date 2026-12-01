@@ -573,12 +573,41 @@ function createStudioHost(d) {
         for (const c of fs.readdirSync(rd)) {
           const cd = P.join(rd, c), cj = P.join(cd, 'ckpt.json');
           if (c.endsWith('.tmp') || !fs.statSync(cd).isDirectory() || !exists(cj)) continue;
-          try { const ck = JSON.parse(fs.readFileSync(cj, 'utf8')); checkpoints.push({ dir: cd, tag: c, step: ck.step, kind: ck.kind, lines: ck.cursor ? ck.cursor.lines : null }); } catch (e) { /* 壞掉的 ckpt.json 不列 */ }
+          try { const ck = JSON.parse(fs.readFileSync(cj, 'utf8')); checkpoints.push({ dir: cd, tag: c, step: ck.step, kind: ck.kind, version: ck.version, resumable: ck.version === 2, lines: ck.cursor ? ck.cursor.lines : null }); } catch (e) { /* 壞掉的 ckpt.json 不列 */ }
         }
         checkpoints.sort((a, b) => a.step - b.step);
         runs.push({ run, dir: rd, trainedSteps: checkpoints.length ? checkpoints[checkpoints.length - 1].step : 0, checkpoints });
       }
       return { ok: true, runs };
+    },
+    // 擴散檢查點（JS 移植版）的存取：渲染行程把打包好的檔案（base64）交給主行程寫到 diffusion-ckpt/<名稱>-js/<標籤>/（先寫 .tmp 再改名）；讀回時只讀 diffusion-ckpt 底下
+    async studio_diffusion_ckpt_write(p) {
+      try {
+        const name = String(p.name || ''), tag = String(p.tag || '');
+        if (!/^[w.-]+$/.test(name) || !/^[w.-]+$/.test(tag) || name.indexOf('..') >= 0) return { ok: false, error: '名稱或標籤不合法' };
+        const root = jf('diffusion-ckpt/' + name + '-js'), final = P.join(root, tag), tmp = final + '.tmp';
+        if (exists(final)) return { ok: false, error: '檢查點已存在，不覆寫：' + final };
+        fs.mkdirSync(root, { recursive: true }); fs.rmSync(tmp, { recursive: true, force: true }); fs.mkdirSync(tmp);
+        for (const fn of Object.keys(p.files || {})) { if (!/^[w.-]+$/.test(fn)) return { ok: false, error: '檔名不合法：' + fn }; fs.writeFileSync(P.join(tmp, fn), Buffer.from(String(p.files[fn]), 'base64')); }
+        fs.writeFileSync(P.join(tmp, 'ckpt.json'), JSON.stringify(p.ckpt, null, 1));
+        fs.renameSync(tmp, final);
+        return { ok: true, dir: final };
+      } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+    },
+    async studio_diffusion_ckpt_read(p) {
+      try {
+        const base = P.resolve(jf('diffusion-ckpt')); let from = P.resolve(String(p.dir || ''));
+        if (from.indexOf(base + P.sep) !== 0 || !exists(from)) return { ok: false, error: '續訓來源必須是本機之前的擴散作業資料夾（' + base + ' 底下）' };
+        if (!exists(P.join(from, 'ckpt.json'))) {   // 作業資料夾：取步數最大的完整檢查點
+          let best = null;
+          for (const c of fs.readdirSync(from)) { const cj = P.join(from, c, 'ckpt.json'); if (c.endsWith('.tmp') || !exists(cj)) continue; try { const st = JSON.parse(fs.readFileSync(cj, 'utf8')).step; if (!best || st > best.st) best = { st, dir: P.join(from, c) }; } catch (e) { /* 壞檔略過 */ } }
+          if (!best) return { ok: false, error: '找不到完整的檢查點：' + from };
+          from = best.dir;
+        }
+        const ckpt = JSON.parse(fs.readFileSync(P.join(from, 'ckpt.json'), 'utf8')), files = {};
+        for (const fn of Object.keys(ckpt.sha256 || {})) files[fn] = fs.readFileSync(P.join(from, fn)).toString('base64');
+        return { ok: true, dir: from, ckpt, files };
+      } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
     },
     async studio_llmfull_status(p) { return llmFullStatus(p || {}); },
     // 協作的 cpu-py 資源（主行程持有工作者；渲染端每步經郵箱呼叫）。參數與梯度以 float64 小端序 base64 打包，依工作者回報的佈局順序。

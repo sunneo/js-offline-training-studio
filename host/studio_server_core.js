@@ -642,6 +642,10 @@
                     const DF = S.diffusion || (S.diffusion = { state: 'idle', backend: null, name: null, records: [], error: null, jobId: null, run: null });
                     const MAXTOK = DCo.MAXTOK, MAXSTEPS = 12000, GUIDE_DEF = 3, MAXIMG = 128;
                     const ENGINE = DCo.SOURCE.replace('diffusers v0.35.2 ', '') + '（移植自 diffusers v0.35.2）';
+                    // base64（檢查點檔案在渲染行程與主行程之間傳遞）；sha256：沒有 Node crypto（瀏覽器）時接上 asset_core 的純 JS 版
+                    const b64enc = (u) => { if (typeof Buffer !== 'undefined') return Buffer.from(u).toString('base64'); let o = ''; for (let i = 0; i < u.length; i += 0x8000) o += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(o); };
+                    const b64dec = (t) => { if (typeof Buffer !== 'undefined') return new Uint8Array(Buffer.from(t, 'base64')); const b = atob(t), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; };
+                    try { DCo.fingerprintHash({}); } catch (e) { DCo.setSha((u) => Asset.sha256Hex(u)); }
                     // 依圖的邊長挑模型大小（可用 body.model 覆寫 d、heads、L、patch）：8 邊長用小的；16 以上用大一點的
                     const modelFor = (size) => size <= 8 ? { d: 16, heads: 2, L: 2, patch: 2 } : { d: 64, heads: 4, L: 3, patch: 2 };
                     const normSamples = (smp, caps) => {
@@ -716,14 +720,36 @@
                         const reset = () => { DF.records = []; DF.error = null; DF.samples = null; DF.trainImages = trainImages; DF.dataKind = dataKind; DF.textCond = textCond; DF.captions = captions; DF.promptCaptions = promptCaps; DF.cfg = spec.cfg; DF.pred = spec.pred; DF.W = null; DF.weights = null; DF.guidance = guidance; };
                         if (body.resumeFrom) { resumeFrom = String(body.resumeFrom); resumeMore = parseInt(body.more, 10) || 0; if (resumeMore <= 0) return bad(400, '續訓要再訓練的步數 more 必須是正整數'); }
                         if (Array.isArray(body.ckptAt)) ckptAt = body.ckptAt.map((x) => parseInt(x, 10)).filter((x) => x > 0);
-                        if (backend === 'js-port' && (resumeFrom || ckptAt.length)) return bad(409, 'JS 移植版暫時沒有檢查點存檔與續訓（缺口）；請改用 cpu-py（檢查點 v2，diffusers state_dict 鍵名）');
                         if (backend === 'js-port') {
+                            if ((resumeFrom || ckptAt.length) && !h.desktop) return bad(400, NOT_DESKTOP);
+                            const jobJ = { cfg: spec.cfg, lr: spec.lr, batch: spec.batch, pred: spec.pred, drop: spec.drop, steps: resumeFrom ? resumeMore : spec.steps, seed: 7, emaDecay: 0.999, clip: 1, wd: 0.01, schedule: spec.schedule, dtype: 'float64' };
+                            const fieldsJ = DCo.fingerprintFields(jobJ);
                             const tr = DCo.createTrainer({ cfg: spec.cfg, seed: 7, lr: spec.lr, batch: spec.batch, pred: spec.pred, imgs: spec.imgs, caps: spec.caps, drop: spec.drop, steps: spec.steps, schedule: spec.schedule, emaDecay: 0.999, clip: 1, wd: 0.01 });
+                            // 續訓：從主行程讀檢查點（diffusers state_dict 鍵名；本行程寫的另帶 Float64 精確副檔，續訓與不中斷逐位相同）
+                            let target = spec.steps;
+                            if (resumeFrom) {
+                                const rd = await callHost('studio_diffusion_ckpt_read', { dir: resumeFrom }, 60000);
+                                if (rd.ok === false) return bad(409, rd.error);
+                                try {
+                                    const files = {}; Object.keys(rd.files).forEach((fn) => { files[fn] = b64dec(rd.files[fn]); });
+                                    if (rd.ckpt.cursor && rd.ckpt.cursor.lines !== spec.imgs.length) throw new Error('資料拒絕續訓：檢查點記錄 ' + rd.ckpt.cursor.lines + ' 張圖，目前是 ' + spec.imgs.length + ' 張');
+                                    DCo.restoreInto(tr, { ckpt: rd.ckpt, files: files }, fieldsJ);
+                                } catch (e) { return bad(409, String((e && e.message) || e)); }
+                                target = tr.step + resumeMore; tr.steps = target;
+                            }
                             DF.state = 'running'; DF.backend = 'js-port'; DF.name = name; DF.jobId = null; reset();
+                            const every = h.desktop ? Math.max(1, Math.floor(target / 10)) : 0;
+                            const saveCkpt = async (tag) => {
+                                const pk = DCo.packCkpt(tr, fieldsJ, null), files = {}; Object.keys(pk.files).forEach((fn) => { files[fn] = b64enc(pk.files[fn]); });
+                                const w = await callHost('studio_diffusion_ckpt_write', { name: name, tag: tag, ckpt: pk.ckpt, files: files }, 120000);
+                                if (w.ok === false) throw new Error('存檢查點失敗：' + w.error);
+                                if (w.dir) DF.ckptDir = String(w.dir).replace(/[\\/][^\\/]*$/, '');
+                            };
                             DF.run = (async () => {
-                                for (let k = 0; k < spec.steps; k++) {
+                                for (let k = tr.step; k < target; k++) {
                                     const t0 = Date.now(), r = DCo.trainStep(tr);
                                     DF.records.push({ step: r.step, loss: r.loss, ms: Date.now() - t0 });
+                                    if (h.desktop && (r.step === target || ckptAt.indexOf(r.step) >= 0 || (every && r.step % every === 0))) await saveCkpt((r.step === target ? 'fin_' : ckptAt.indexOf(r.step) >= 0 ? 'fix_' : 'auto_') + String(r.step).padStart(8, '0'));
                                     await new Promise((res) => setTimeout(res, 0));   // 讓出事件圈，狀態查詢才能回應
                                 }
                                 // 訓練後用 EMA 權重（diffusers 官方範例的取樣慣例）取樣：DDIM 十步；有文字就對每個訓練描述各畫 sampleN 張（引導係數 guidance），沒有文字就畫 sampleN 張不依文字的
@@ -731,8 +757,8 @@
                                 DF.samples = normSamples(Object.assign({}, sm, { groups: sm.groups }), promptCaps); DF.samples.guidance = textCond ? guidance : null;
                                 DF.W = tr.ema.shadow; DF.state = 'done';
                             })().catch((e) => { DF.state = 'error'; DF.error = String((e && e.message) || e); log('擴散（js-port）失敗：' + DF.error, { level: 'error' }); });
-                            log('擴散（js-port，' + ENGINE + '）開始：' + name + '，' + spec.steps + ' 步' + (textCond ? '，有文字條件' : ''));
-                            return ok(Object.assign({ started: true, backend: 'js-port', steps: spec.steps, textCond: textCond }, engineInfo()));
+                            log('擴散（js-port，' + ENGINE + '）開始：' + name + '，' + (resumeFrom ? '從檢查點續訓再 ' + resumeMore + ' 步' : spec.steps + ' 步') + (textCond ? '，有文字條件' : ''));
+                            return ok(Object.assign({ started: true, backend: 'js-port', steps: spec.steps, textCond: textCond, resumeFrom: resumeFrom, resumeMore: resumeMore }, engineInfo()));
                         }
                         // cpu-py：工作檔交給主行程（llm_full_cpu.py 的 diffusion 區塊 → diffusion_port_job.py）；訓練後送回 EMA 與原始權重（diffusers 鍵名），之後的取樣（/api/diffusion/sample）在本行程用移植版做
                         if (!h.desktop) return bad(400, NOT_DESKTOP);
@@ -769,7 +795,7 @@
                 if (P.indexOf('/api/llmfull/') === 0) {
                     const LF = S.llmfull || (S.llmfull = { backend: null, name: null, state: 'idle', error: null, records: [], ckpt: null, checkpoint: null, jobId: null, run: null });
                     // A1 能力查詢：引導入口的 MoE 標示依這裡的旗標（cpuPy＝cpu-py 路由已接；cudaweb＝cudaweb 的 MoE 裝置路徑已接，目前 false）
-                    if (method === 'GET' && P === '/api/llmfull/capabilities') return ok({ moe: { cpuPy: true, cudaweb: false }, diffusion: { cpuPy: true, jsPort: true, cudaweb: false, cudawebReason: '顯示卡（WGSL）版的擴散模型還沒完成移植', engine: DCo.SOURCE.replace('diffusers v0.35.2 ', '') + '（移植自 diffusers v0.35.2）', textCond: true, guidance: true, maxStepsPerRun: 12000, cumulativeByResume: true, resumeCpuPy: true, resumeJsPort: false } });
+                    if (method === 'GET' && P === '/api/llmfull/capabilities') return ok({ moe: { cpuPy: true, cudaweb: false }, diffusion: { cpuPy: true, jsPort: true, cudaweb: false, cudawebReason: '顯示卡（WGSL）版的擴散模型還沒完成移植', engine: DCo.SOURCE.replace('diffusers v0.35.2 ', '') + '（移植自 diffusers v0.35.2）', textCond: true, guidance: true, maxStepsPerRun: 12000, cumulativeByResume: true, resumeCpuPy: true, resumeJsPort: true } });
                     if (method === 'GET' && P === '/api/llmfull/status') {
                         if (LF.backend === 'cpu-py' && LF.jobId && LF.state === 'running') { const r = await callHost('studio_llmfull_status', { jobId: LF.jobId }, 20000); if (r.ok !== false) { LF.records = r.records || LF.records; LF.state = r.state || LF.state; LF.error = r.error || LF.error; LF.ckpt = r.ckpt || LF.ckpt; } }
                         return ok({ backend: LF.backend, name: LF.name, state: LF.state, error: LF.error, records: LF.records.slice(-500), ckpt: LF.ckpt, selection: LF.selection || null });
