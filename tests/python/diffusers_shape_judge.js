@@ -18,7 +18,8 @@ function main() {
   const rows = [];
   let all = 0, color = 0, shape = 0, pos = 0;
   for (const s of data.samples) {
-    const c = byLabel.get(s.label);
+    // 有 color／kind／pos 的樣本（文字條件、留出組）直接用它判；沒有的（類別條件）用 label 對到訓練組
+    const c = s.color ? { text: s.text || (s.color + s.kind + (s.pos === '中間' ? '' : '在' + s.pos)), color: s.color, kind: s.kind, pos: s.pos } : byLabel.get(s.label);
     if (!c) throw new Error('未知的 label ' + s.label);
     const j = G.judgeShapeImage(s.image, c.color, c.kind, c.pos, SIZE);
     if (j.all) all++; if (j.color) color++; if (j.shape) shape++; if (j.pos) pos++;
