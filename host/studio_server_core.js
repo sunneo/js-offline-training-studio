@@ -637,7 +637,7 @@
                 // ---- llm_full（小型語言模型，全參數）：cudaweb（渲染行程、WebGPU）或 cpu-py（主行程跑 llm_full_cpu.py）。兩條共用同一份工作檔（初始權重、資料列、超參數）----
                 // 擴散（畫圖）訓練路由：移植自 diffusers v0.35.2 的 PixArtTransformer2DModel、DDPMScheduler、DDIMScheduler、EMAModel 與官方訓練範例的迴圈。
                 // 後端：js-port（JS 移植版，CPU，在本行程）或 cpu-py（主行程跑 python/diffusion_port_job.py，呼叫 vendored diffusers 原樣）。
-                // WGSL（顯示卡）整模型版未完成，所以不提供 cudaweb；要求 cudaweb 時回 409 並說明。檢查點 v2（diffusers state_dict 鍵名）只有 cpu-py 存取；JS 移植版暫時沒有存檔與續訓。
+                // 舊的 cudaweb 顯示卡路徑對擴散不提供（要求時回 409 並說明）；顯示卡請用 js-gpu（WebGPU 移植版，實驗、預設關）。檢查點 v2（diffusers state_dict 鍵名）：cpu-py、js-port、js-gpu 都能存檔與續訓。
                 if (P.indexOf('/api/diffusion/') === 0) {
                     const DF = S.diffusion || (S.diffusion = { state: 'idle', backend: null, name: null, records: [], error: null, jobId: null, run: null });
                     // GPU 移植版失敗後「永久退回 CPU」：記在偏好（跨重啟），使用者要重新試要自己清掉 diffusionGpuBroken
@@ -673,7 +673,7 @@
                         if (DF.state === 'running') return bad(409, '已有一個擴散訓練在跑，請等它結束');
                         const name = String(body.name || ''); if (!name || !Asset.safeName(name)) return bad(400, '請先填一個合法的名稱（不可含斜線或 ..）');
                         const backend = String(body.backend || 'js-port');
-                        if (backend === 'cudaweb') return bad(409, '顯示卡（WGSL）版的擴散模型還沒完成移植，目前不提供；請改用 js-port（JS 移植版）或 cpu-py（Python，呼叫 diffusers）。引擎：' + ENGINE);
+                        if (backend === 'cudaweb') return bad(409, '舊的 cudaweb 顯示卡路徑對擴散模型不提供（WGSL 版改以 js-gpu 提供，實驗、預設關）；請改用 js-port、cpu-py 或 js-gpu。引擎：' + ENGINE);
                         if (backend !== 'js-port' && backend !== 'cpu-py' && backend !== 'js-gpu') return bad(400, '未知的後端：' + backend + '（可選 js-port、cpu-py、js-gpu）');
                         let spec, sampleN = 4, resumeFrom = null, resumeMore = 0, ckptAt = [], trainImages = null, dataKind = 'seeds', captions = null, promptToks = null, promptCaps = null, guidance = GUIDE_DEF, textCond = false;
                         try {
@@ -818,7 +818,7 @@
                 if (P.indexOf('/api/llmfull/') === 0) {
                     const LF = S.llmfull || (S.llmfull = { backend: null, name: null, state: 'idle', error: null, records: [], ckpt: null, checkpoint: null, jobId: null, run: null });
                     // A1 能力查詢：引導入口的 MoE 標示依這裡的旗標（cpuPy＝cpu-py 路由已接；cudaweb＝cudaweb 的 MoE 裝置路徑已接，目前 false）
-                    if (method === 'GET' && P === '/api/llmfull/capabilities') return ok({ moe: { cpuPy: true, cudaweb: false }, diffusion: { cpuPy: true, jsPort: true, jsGpu: DCo.gpuAvailable() && !(S.diffusionGpuBroken || ((h.prefsGet && h.prefsGet()) || {}).diffusionGpuBroken), jsGpuDefault: false, jsGpuNote: '顯示卡（WebGPU）移植版：實驗、預設關、f32；每個運算回讀，目前比 CPU 移植版慢（見 js-gpgpu CHANGELOG 1.10.0）；失敗會永久退回 CPU 移植版', cudaweb: false, cudawebReason: '顯示卡（WGSL）版的擴散模型還沒完成移植', engine: DCo.SOURCE.replace('diffusers v0.35.2 ', '') + '（移植自 diffusers v0.35.2）', textCond: true, guidance: true, maxStepsPerRun: 12000, cumulativeByResume: true, resumeCpuPy: true, resumeJsPort: true } });
+                    if (method === 'GET' && P === '/api/llmfull/capabilities') return ok({ moe: { cpuPy: true, cudaweb: false }, diffusion: { cpuPy: true, jsPort: true, jsGpu: DCo.gpuAvailable() && !(S.diffusionGpuBroken || ((h.prefsGet && h.prefsGet()) || {}).diffusionGpuBroken), jsGpuDefault: false, jsGpuNote: '顯示卡（WebGPU）移植版：實驗、預設關、f32；整步一次提交、狀態常駐，D64×3 區塊×批次 8 約比 CPU 移植版快 8–9 倍、小設定只是持平（見 js-gpgpu CHANGELOG 1.11.0）；可存檔續訓；失敗會永久退回 CPU 移植版', cudaweb: false, cudawebReason: '舊的 cudaweb 路徑不提供；顯示卡請用 js-gpu（WGSL 移植版，實驗、預設關）', engine: DCo.SOURCE.replace('diffusers v0.35.2 ', '') + '（移植自 diffusers v0.35.2）', textCond: true, guidance: true, maxStepsPerRun: 12000, cumulativeByResume: true, resumeCpuPy: true, resumeJsPort: true } });
                     if (method === 'GET' && P === '/api/llmfull/status') {
                         if (LF.backend === 'cpu-py' && LF.jobId && LF.state === 'running') { const r = await callHost('studio_llmfull_status', { jobId: LF.jobId }, 20000); if (r.ok !== false) { LF.records = r.records || LF.records; LF.state = r.state || LF.state; LF.error = r.error || LF.error; LF.ckpt = r.ckpt || LF.ckpt; } }
                         return ok({ backend: LF.backend, name: LF.name, state: LF.state, error: LF.error, records: LF.records.slice(-500), ckpt: LF.ckpt, selection: LF.selection || null });

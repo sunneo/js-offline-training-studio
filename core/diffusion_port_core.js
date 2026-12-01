@@ -13,7 +13,7 @@
 //   3. 初始化：結構與分布與 diffusers 一致（js-gpgpu ops/pixart_init.js），但亂數不是 torch 的，所以不位元相同。
 //   4. 這裡的 T 預設 100（資料少、步數少），DDPMScheduler 的 beta_schedule＝linear、beta_start 1e-4、beta_end 0.02，其餘照 diffusers。
 //   5. 批次內每個樣本各自前向（文字長度可不同，不需要 encoder_attention_mask）；損失為整批元素平均（等同 F.mse_loss）。
-//   6. 引擎目前是 CPU（Float64，JS）；WGSL 版未完成前，產品不使用 WebGPU 跑擴散。
+//   6. 預設引擎是 CPU（Float64，JS）；WebGPU 版（f32，js-gpgpu pixart_gpu_fast）是預設關的實驗選項，失敗永久退回 CPU。
 const MAXTOK = 24, VOCAB = 256;
 const SOURCE = 'diffusers v0.35.2 PixArtTransformer2DModel';
 

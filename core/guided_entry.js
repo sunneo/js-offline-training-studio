@@ -15,7 +15,7 @@ const TREE = {
     { id: 'vlm', label: 'VLM（視覺語言模型）', status: 'available',
       note: 'VLM＝最小視覺編碼器（patch 線性嵌入＋位置＋線性投影，無注意力）接上語言模型的前置嵌入；影像是合成的（由種子決定的圖樣），不是真實照片。資料每行可帶 "image" 種子；影像位置不計損失，只計助理回覆。只在手動選的 cudaweb 或 cpu-py 上跑；尚未有真實影像或注意力式編碼器。' },
     { id: 'diffusion', label: 'Diffusion（擴散模型）', status: 'available', format: 'diffusion',
-      note: '畫圖＝擴散模型：引擎移植自 diffusers v0.35.2（Apache-2.0）的 PixArt 文字條件轉換器（PixArtTransformer2DModel）、DDPM／DDIM 排程、EMA 與官方訓練範例的迴圈；從雜訊一步一步去雜訊（DDIM）畫出圖。資料每張圖配一句描述時，訓練出來就能「輸入一句話、畫出圖」（文字用 UTF-8 位元組詞元，最多 24 個，經 caption 投影進交叉注意力；訓練時隨機丟掉一部分描述改用可學習的空嵌入，取樣用引導係數調整多聽話）；資料沒有描述就只能畫不依文字的圖。它很小，只學得會簡單的顏色與圖樣，不是一般的文字生圖。目前在處理器上跑（JS 移植版，或用 Python 呼叫 diffusers）；顯示卡（WGSL）版還沒完成移植。與 diffusers 的偏離（文字詞元、空嵌入、初始化的亂數、T＝100）列在 js-gpgpu 的 CHANGELOG。' },
+      note: '畫圖＝擴散模型：引擎移植自 diffusers v0.35.2（Apache-2.0）的 PixArt 文字條件轉換器（PixArtTransformer2DModel）、DDPM／DDIM 排程、EMA 與官方訓練範例的迴圈；從雜訊一步一步去雜訊（DDIM）畫出圖。資料每張圖配一句描述時，訓練出來就能「輸入一句話、畫出圖」（文字用 UTF-8 位元組詞元，最多 24 個，經 caption 投影進交叉注意力；訓練時隨機丟掉一部分描述改用可學習的空嵌入，取樣用引導係數調整多聽話）；資料沒有描述就只能畫不依文字的圖。它很小，只學得會簡單的顏色與圖樣，不是一般的文字生圖。預設在處理器上跑（JS 移植版，或用 Python 呼叫 diffusers）；顯示卡的 WebGPU 移植版是預設關的實驗選項（要自己選；模型與批次大時才比處理器快，小設定只是持平）。JS 與 Python 兩邊都能存檢查點、續訓。與 diffusers 的偏離（文字詞元、空嵌入、初始化的亂數、T＝100）列在 js-gpgpu 的 CHANGELOG。' },
   ],
 };
 
@@ -128,7 +128,7 @@ function topicState(t, caps) {
   if (!c.cpuPy && !c.cudaweb && !c.jsPort && !c.jsGpu) return { available: false, reason: '尚未提供：伺服器回報' + t.label + '的訓練路由沒有任何後端接上。' };
   return { available: true, reason: null };
 }
-// 畫圖可用的後端（依能力）：js-port（JS 移植版，處理器）、cpu-py（Python 呼叫 diffusers，處理器）；cudaweb（顯示卡）只有伺服器回報可用才列（WGSL 版未完成時不列）
+// 畫圖可用的後端（依能力）：js-port（JS 移植版，處理器）、cpu-py（Python 呼叫 diffusers，處理器）；cudaweb（顯示卡）只有伺服器回報可用才列（舊的 cudaweb 路徑不列；顯示卡請用 js-gpu）
 function drawBackends(caps) { const c = (caps && caps.diffusion) || {}; const out = []; if (c.jsPort) out.push('js-port'); if (c.cpuPy) out.push('cpu-py'); if (c.jsGpu) out.push('js-gpu'); if (c.cudaweb) out.push('cudaweb'); return out; }
 // 畫圖的內建小範例：8 張合成灰階圖樣（種子 1 到 8）。灰階公式與 core/diffusion_port_core.js 的 synthGray 相同（測試對拍），讓畫面不必另外載入擴散核心就能預覽。
 function drawSampleSeeds() { return [1, 2, 3, 4, 5, 6, 7, 8]; }

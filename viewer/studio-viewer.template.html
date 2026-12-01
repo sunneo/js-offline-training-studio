@@ -813,10 +813,10 @@ function guidedEntryPanel(){
   function step2draw(){
     var p=plan(),wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'怎麼訓練？'}));
     wrap.appendChild(h('div',{'class':'gd-note',text:p.notes[0]}));
-    wrap.appendChild(h('div',{'class':'gd-note',id:'gdEngine',text:'目前引擎：'+((S.caps&&S.caps.diffusion&&S.caps.diffusion.engine)||'PixArtTransformer2DModel（移植自 diffusers v0.35.2）')+'；裝置：'+(p.backend==='cpu-py'?'處理器（Python／torch）':p.backend==='js-gpu'?'顯示卡（WebGPU，f32；失敗會永久退回處理器）':p.backend==='cudaweb'?'顯示卡':'處理器（JS，Float64）')+(p.backend==='js-gpu'?'；預設關，目前比處理器慢':'；WebGPU 移植版為實驗選項，預設關')}));
+    wrap.appendChild(h('div',{'class':'gd-note',id:'gdEngine',text:'目前引擎：'+((S.caps&&S.caps.diffusion&&S.caps.diffusion.engine)||'PixArtTransformer2DModel（移植自 diffusers v0.35.2）')+'；裝置：'+(p.backend==='cpu-py'?'處理器（Python／torch）':p.backend==='js-gpu'?'顯示卡（WebGPU，f32；失敗會永久退回處理器）':p.backend==='cudaweb'?'顯示卡':'處理器（JS，Float64）')+(p.backend==='js-gpu'?'；預設關；模型與批次大時比處理器快，小設定只是持平':'；WebGPU 移植版為實驗選項，預設關')}));
     if(!p.draw.textCond)wrap.appendChild(h('div',{'class':'warn',text:'這個伺服器沒有回報文字條件的能力，所以這次只能畫不依文字的圖。'}));
     var cards=h('div',{'class':'gd-cards',role:'radiogroup','aria-label':'運算後端'});
-    [['js-port','處理器（JS 移植版）','移植自 diffusers 的 PixArt，在這個程式裡用處理器算，不需要 Python'],['cpu-py','處理器（Python，diffusers）','用 Python 呼叫 diffusers 原樣的程式（需要 torch），通常比較快，可存檢查點與續訓'],['js-gpu','顯示卡（WebGPU 移植版，實驗）','預設關；f32；每個運算回讀，目前比處理器慢很多（見 js-gpgpu CHANGELOG 1.10.0）；失敗會永久退回處理器移植版'],['cudaweb','顯示卡（cudaweb）','舊的顯示卡路徑不提供（用上面的 WebGPU 移植版）']].forEach(function(b){
+    [['js-port','處理器（JS 移植版）','移植自 diffusers 的 PixArt，在這個程式裡用處理器算，不需要 Python；可存檢查點與續訓'],['cpu-py','處理器（Python，diffusers）','用 Python 呼叫 diffusers 原樣的程式（需要 torch），可存檢查點與續訓'],['js-gpu','顯示卡（WebGPU 移植版，實驗）','預設關；f32；整步一次提交、狀態常駐，D64×3 區塊×批次 8 約快 8–9 倍，小設定只是持平（見 js-gpgpu CHANGELOG 1.11.0）；可存檢查點與續訓；失敗會永久退回處理器移植版'],['cudaweb','顯示卡（cudaweb）','舊的顯示卡路徑不提供（用上面的 WebGPU 移植版）']].forEach(function(b){
       var on=p.backends.indexOf(b[0])>=0,chk=p.backend===b[0];
       var rb=h('input',{type:'radio',name:'gdBk','data-backend':b[0],disabled:!on,onchange:function(){S.dbk=b[0];draw()}});rb.checked=chk;
       cards.appendChild(h('label',{'class':'gd-card'+(chk?' sel':'')+(on?'':' off')},[h('span',{'class':'t'},[rb,b[1]]),h('span',{'class':'d',text:on?b[2]:'伺服器回報這個後端目前不能用'})]))});

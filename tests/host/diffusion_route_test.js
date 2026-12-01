@@ -22,7 +22,7 @@ function mk(hostOps, extra) {
   const dc = r.j && r.j.diffusion;
   check('能力旗標：js-port、cpu-py 為 true，cudaweb 為 false 並說明，引擎標示移植自 diffusers v0.35.2', dc && dc.jsPort === true && dc.cpuPy === true && dc.cudaweb === false && /WGSL/.test(dc.cudawebReason) && /移植自 diffusers v0\.35\.2/.test(dc.engine) && dc.textCond === true, dc);
   r = await t.req('POST', '/api/diffusion/start', { name: 'd-cw', backend: 'cudaweb', steps: 2 });
-  check('cudaweb：409，說明顯示卡版還沒完成移植並指向 js-port、cpu-py', r.s === 409 && /還沒完成移植/.test(r.j.error || '') && /js-port/.test(r.j.error) && /cpu-py/.test(r.j.error), r);
+  check('cudaweb：409，說明舊路徑不提供並指向 js-port、cpu-py、js-gpu', r.s === 409 && /不提供/.test(r.j.error || '') && /js-port/.test(r.j.error) && /cpu-py/.test(r.j.error) && /js-gpu/.test(r.j.error), r);
   r = await t.req('POST', '/api/diffusion/start', { name: '../bad', backend: 'cpu-py', steps: 2 });
   check('名稱不合法：400', r.s === 400, r);
   r = await t.req('POST', '/api/diffusion/start', { name: 'd-seed', backend: 'cpu-py', steps: 2, seeds: [1.5] });
