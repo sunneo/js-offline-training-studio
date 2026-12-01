@@ -150,5 +150,10 @@ check('抽樣的估計：依宣告大小換算成整檔，接近整檔的估計'
     assert.ok(ratio > 0.6 && ratio < 1.4, 'ratio ' + ratio);
 });
 
+check('重複的文字說明：列出檔名與行號，不重複寫「行」', () => {
+    const r = build(load('dup_pii.jsonl'));
+    assert.ok(r.issues.some((x) => /重複的位置：dup_pii\.jsonl 第 4 行）/.test(x.text)), r.issues.map((x) => x.text).join(' / '));
+});
+
 console.log('\n' + (pass + fail) + ' 項：' + pass + ' 通過，' + fail + ' 失敗');
 process.exit(fail ? 1 : 0);

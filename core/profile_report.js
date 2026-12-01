@@ -215,7 +215,7 @@ function build(files, opts) {
         add('錯誤', '壞行 ' + badTotal + ' 行（' + lines.join('；') + '）', '刪除或修正壞行（列出的行號）');
     }
     if (emptyTotal) add('提示', '空白行 ' + emptyTotal + ' 行', '去除空白行');
-    if (dup) add('警告', '重複紀錄 ' + dup + ' 筆（' + pct(dup, N) + '%；第 ' + dupLines.join('、') + ' 行）', '去除重複紀錄');
+    if (dup) add('警告', '重複紀錄 ' + dup + ' 筆（' + pct(dup, N) + '%；重複的位置：' + dupLines.join('、') + '）', '去除重複紀錄');
     if (emptyRec) add('警告', '主要文字是空的紀錄 ' + emptyRec + ' 筆', '移除空的紀錄');
     if (N > 0 && N < 50) add('警告', '紀錄太少（' + N + ' 筆）', '至少補到 200 筆再訓練，否則模型只會背下來');
     if (labels && labels.classes.length >= 2 && labels.imbalance >= 5) add('警告', '標籤不平衡：最多的類別是最少的 ' + labels.imbalance + ' 倍', '補少數類別的資料，或對少數類別過採樣');
