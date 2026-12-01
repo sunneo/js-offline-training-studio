@@ -7,9 +7,9 @@
 //   C 跨後端：python（diffusion_ckpt.py）寫的檢查點 JS 能校驗與讀出；JS 寫的檢查點 python 能讀出，設定指紋逐位相同
 const fs = require('fs'), os = require('os'), path = require('path'), cp = require('child_process');
 const ROOT = path.resolve(__dirname, '..', '..');
-const DCo = require(path.join(ROOT, 'core', 'diffusion_core.js'));
+const DCo = require(path.join(ROOT, 'legacy', 'core', 'diffusion_core.js'));
 const CK = require(path.join(ROOT, 'core', 'checkpoint_core.js'));
-const DDv = require(path.join(ROOT, 'training', 'dit_device.js'));
+const DDv = require(path.join(ROOT, 'legacy', 'training', 'dit_device.js'));
 const NN = require('js-gpgpu/ops/nn_ops.js');
 const FPS = require(path.join(ROOT, 'training', 'full_param_step_device.js'));
 const { fakeNavigator } = require(path.join(ROOT, 'tests', 'support', 'gpu_fakes.js'));
@@ -124,7 +124,7 @@ const nav = fakeNavigator({}).nav;
   const pyJob = Object.assign({}, JOB, { ckpt_dir: pyDir });
   const pyJobPath = path.join(tmp, 'py-job.json');
   fs.writeFileSync(pyJobPath, JSON.stringify(pyJob));
-  const pyRun = cp.spawnSync('python', [path.join(ROOT, 'python', 'diffusion_cpu.py'), '--job', pyJobPath], { encoding: 'utf8', env: Object.assign({}, process.env, { PYTHONIOENCODING: 'utf-8' }), maxBuffer: 1 << 26 });
+  const pyRun = cp.spawnSync('python', [path.join(ROOT, 'legacy', 'python', 'diffusion_cpu.py'), '--job', pyJobPath], { encoding: 'utf8', env: Object.assign({}, process.env, { PYTHONIOENCODING: 'utf-8' }), maxBuffer: 1 << 26 });
   check('C 準備：python 跑 3 步並存檔成功', pyRun.status === 0, (pyRun.stderr || '').slice(-300));
   const finDir = path.join(pyDir, 'fin_00000003');
   const pyBundle = { ckpt: JSON.parse(fs.readFileSync(path.join(finDir, 'ckpt.json'), 'utf8')), files: {} };

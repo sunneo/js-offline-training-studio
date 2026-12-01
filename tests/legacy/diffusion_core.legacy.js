@@ -3,7 +3,7 @@
 const assert = require('assert');
 const path = require('path');
 const fs = require('fs');
-const C = require(path.join(__dirname, '..', '..', 'core', 'diffusion_core.js'));
+const C = require(path.join(__dirname, '..', '..', 'legacy', 'core', 'diffusion_core.js'));
 const E = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'diffusion_expected.json'), 'utf8'));
 const TOL = 1e-12;
 let n = 0, fail = 0;

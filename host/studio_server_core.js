@@ -33,8 +33,7 @@
     const VCo = (typeof module === 'object' && module.exports) ? require('../core/vision_core.js') : root.FaVisionCore;
     const VRn = (typeof module === 'object' && module.exports) ? require('../core/vlm_run.js') : root.FaVlmRun;
     const VEd = (typeof module === 'object' && module.exports) ? require('../training/vision_encoder_device.js') : root.FaVisionEncoderDevice;
-    const DCo = (typeof module === 'object' && module.exports) ? require('../core/diffusion_core.js') : root.FaDiffusionCore;
-    const DDv = (typeof module === 'object' && module.exports) ? require('../training/dit_device.js') : root.FaDitDevice;
+    const DCo = (typeof module === 'object' && module.exports) ? require('../core/diffusion_port_core.js') : root.FaDiffusionPortCore;
     const LFA = (typeof module === 'object' && module.exports) ? require('../core/llm_full_autoselect.js') : root.FaLlmFullAutoselect;
     const HCP = (typeof module === 'object' && module.exports) ? require('../core/hetero_coop_prefs.js') : root.FaHeteroCoopPrefs;
     const LFC = (typeof module === 'object' && module.exports) ? require('../core/llm_full_coop.js') : root.FaLlmFullCoop;
@@ -54,9 +53,9 @@
     const DEd = (typeof module === 'object' && module.exports) ? require('../core/dataset_edit_core.js') : root.FaStudioDatasetEdit;
     const MEv = (typeof module === 'object' && module.exports) ? require('../core/model_eval_core.js') : root.FaStudioModelEval;
     const EGr = (typeof module === 'object' && module.exports) ? require('../core/eval_groups_core.js') : root.FaStudioEvalGroups;
-    if (typeof module === 'object' && module.exports) module.exports = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, HCP, CKC, CovM, TypesM, LFC, HR, HCW, VCo, VRn, VEd, DCo, DDv);
-    else root.FaStudioServer = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, HCP, CKC, CovM, TypesM, LFC, HR, HCW, VCo, VRn, VEd, DCo, DDv);
-})(typeof self !== 'undefined' ? self : this, function (Asset, Fatrain, Trainer, Layout, Ingest, Clean, LoraReg, LoraBuiltin, LoraRoute, EvalCore, Sym, SymTrain, Teacher, SourceInput, PipeLib, PipeLive, PipeAdvice, PipeRoutes, PipeManage, LlmExp, DatasetEdit, ModelEval, EvalGroups, LFD, LFR, LFA, HCP, CKC, CovM, TypesM, LFC, HR, HCW, VCo, VRn, VEd, DCo, DDv) {
+    if (typeof module === 'object' && module.exports) module.exports = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, HCP, CKC, CovM, TypesM, LFC, HR, HCW, VCo, VRn, VEd, DCo);
+    else root.FaStudioServer = factory(A, F, T, Lay, Ing, Cln, Reg, LoraBuiltin, LoraRoute, Ev, Sy, ST, Te, Si, PPl, PLv, PAd, PRt, PLm, LXp, DEd, MEv, EGr, LFD, LFR, LFA, HCP, CKC, CovM, TypesM, LFC, HR, HCW, VCo, VRn, VEd, DCo);
+})(typeof self !== 'undefined' ? self : this, function (Asset, Fatrain, Trainer, Layout, Ingest, Clean, LoraReg, LoraBuiltin, LoraRoute, EvalCore, Sym, SymTrain, Teacher, SourceInput, PipeLib, PipeLive, PipeAdvice, PipeRoutes, PipeManage, LlmExp, DatasetEdit, ModelEval, EvalGroups, LFD, LFR, LFA, HCP, CKC, CovM, TypesM, LFC, HR, HCW, VCo, VRn, VEd, DCo) {
     'use strict';
     const KIND_LABEL = { colu: 'CoLU', blockly: '積木課程', matrix: '矩陣層', uml: 'UML 設計', trainer: '離線訓練器', lora: 'LoRA', llm: 'LLM 模型（匯出）' };
     const dec = (u) => new TextDecoder('utf-8').decode(u);
@@ -636,18 +635,20 @@
                 if (method === 'POST' && P === '/api/train/pause') { const r = await callHost('studio_train_pause', { jobId: body.jobId || S.lastTrain }, 180000); log('暫停訓練：' + (r.ok ? '已存檢查點 step=' + r.step : r.error || r.reason)); return r.ok === false && !r.checkpoint ? bad(409, r.error || r.reason || '暫停失敗', r) : ok(r); }
                 // ---- 外部訓練作業（作曲、語音辨識…；ext_job_core.js）：只有桌面版（主行程跑子行程）----
                 // ---- llm_full（小型語言模型，全參數）：cudaweb（渲染行程、WebGPU）或 cpu-py（主行程跑 llm_full_cpu.py）。兩條共用同一份工作檔（初始權重、資料列、超參數）----
-                // P7：擴散（最小 DiT）訓練路由：輸入＝合成影像種子（seeds）與步數（steps）；每步回 {step, loss}。
-                // cudaweb 在渲染行程跑（h.llmFullGpu 提供 nn、device、extend）；cpu-py 交給主行程的 llm_full_cpu.py（job.diffusion）。
+                // 擴散（畫圖）訓練路由：移植自 diffusers v0.35.2 的 PixArtTransformer2DModel、DDPMScheduler、DDIMScheduler、EMAModel 與官方訓練範例的迴圈。
+                // 後端：js-port（JS 移植版，CPU，在本行程）或 cpu-py（主行程跑 python/diffusion_port_job.py，呼叫 vendored diffusers 原樣）。
+                // WGSL（顯示卡）整模型版未完成，所以不提供 cudaweb；要求 cudaweb 時回 409 並說明。檢查點 v2（diffusers state_dict 鍵名）只有 cpu-py 存取；JS 移植版暫時沒有存檔與續訓。
                 if (P.indexOf('/api/diffusion/') === 0) {
                     const DF = S.diffusion || (S.diffusion = { state: 'idle', backend: null, name: null, records: [], error: null, jobId: null, run: null });
-                    const MAXTOK = 32, MAXSTEPS = 12000, GUIDE_DEF = 3, MAXIMG = 128;
-                    // 依圖的邊長挑模型大小（可用 body.model 覆寫 d、L、heads、patch）：8 邊長用小的；16 以上用大一點的（實測見 docs）
-                    const modelFor = (size) => size <= 8 ? { d: 16, F: 32, heads: 2, L: 2, patch: 2 } : { d: 64, F: 128, heads: 4, L: 3, patch: 2 };
-                    // 取樣結果整理成 { n, H, W, C, ddimSteps, finite, guidance, groups:[{caption, images}], images（第一組，相容舊畫面） }
+                    const MAXTOK = DCo.MAXTOK, MAXSTEPS = 12000, GUIDE_DEF = 3, MAXIMG = 128;
+                    const ENGINE = DCo.SOURCE.replace('diffusers v0.35.2 ', '') + '（移植自 diffusers v0.35.2）';
+                    // 依圖的邊長挑模型大小（可用 body.model 覆寫 d、heads、L、patch）：8 邊長用小的；16 以上用大一點的
+                    const modelFor = (size) => size <= 8 ? { d: 16, heads: 2, L: 2, patch: 2 } : { d: 64, heads: 4, L: 3, patch: 2 };
                     const normSamples = (smp, caps) => {
                         const groups = Array.isArray(smp.groups) && smp.groups.length ? smp.groups.map((g, i) => ({ caption: (caps && caps[i]) || '', images: g.images || [] })) : [{ caption: '', images: smp.images || [] }];
                         return { n: smp.n, H: smp.H, W: smp.W, C: smp.C || 1, ddimSteps: smp.k, finite: smp.finite, guidance: smp.guidance == null ? null : smp.guidance, groups, images: groups[0].images };
                     };
+                    const engineInfo = () => ({ engine: ENGINE, device: DF.backend === 'cpu-py' ? '處理器（Python／torch）' : '處理器（JS，Float64）', backend: DF.backend });
                     if (method === 'GET' && P === '/api/diffusion/checkpoints') {
                         if (!h.desktop) return bad(400, NOT_DESKTOP);
                         const r = await callHost('studio_diffusion_ckpts', {}, 20000);
@@ -659,35 +660,34 @@
                             if (r.ok !== false) { DF.records = r.records || DF.records; DF.state = r.state || DF.state; DF.error = r.error || DF.error; if (r.samples) DF.samples = normSamples(r.samples, DF.promptCaptions); if (r.weights) DF.weights = r.weights; }
                         }
                         const rs = DF.records, keep = rs.length <= 600 ? rs : rs.filter((_, i) => i < 2 || i === rs.length - 1 || i % Math.ceil(rs.length / 600) === 0);
-                        return ok({ backend: DF.backend, name: DF.name, state: DF.state, error: DF.error, count: rs.length, records: keep, samples: DF.samples || null, trainImages: DF.trainImages || null, dataKind: DF.dataKind || null, textCond: !!DF.textCond, captions: DF.captions || null, sampleReady: DF.state === 'done' && !!(DF.cfg && (DF.P || DF.weights)) });
+                        return ok(Object.assign({ backend: DF.backend, name: DF.name, state: DF.state, error: DF.error, count: rs.length, records: keep, samples: DF.samples || null, trainImages: DF.trainImages || null, dataKind: DF.dataKind || null, textCond: !!DF.textCond, captions: DF.captions || null, sampleReady: DF.state === 'done' && !!(DF.cfg && (DF.W || DF.weights)) }, engineInfo()));
                     }
                     if (method === 'POST' && P === '/api/diffusion/start') {
                         if (DF.state === 'running') return bad(409, '已有一個擴散訓練在跑，請等它結束');
                         const name = String(body.name || ''); if (!name || !Asset.safeName(name)) return bad(400, '請先填一個合法的名稱（不可含斜線或 ..）');
-                        const backend = String(body.backend || 'cudaweb');
-                        if (backend !== 'cudaweb' && backend !== 'cpu-py') return bad(400, '未知的後端：' + backend + '（可選 cudaweb、cpu-py）');
+                        const backend = String(body.backend || 'js-port');
+                        if (backend === 'cudaweb') return bad(409, '顯示卡（WGSL）版的擴散模型還沒完成移植，目前不提供；請改用 js-port（JS 移植版）或 cpu-py（Python，呼叫 diffusers）。引擎：' + ENGINE);
+                        if (backend !== 'js-port' && backend !== 'cpu-py') return bad(400, '未知的後端：' + backend + '（可選 js-port、cpu-py）');
                         let spec, sampleN = 4, resumeFrom = null, resumeMore = 0, ckptAt = [], trainImages = null, dataKind = 'seeds', captions = null, promptToks = null, promptCaps = null, guidance = GUIDE_DEF, textCond = false;
                         try {
                             const steps = Math.max(1, Math.min(MAXSTEPS, parseInt(body.steps, 10) || 2));
                             sampleN = Math.max(1, Math.min(8, parseInt(body.sampleK, 10) || 4));
                             guidance = body.guidance == null ? GUIDE_DEF : Number(body.guidance); if (!Number.isFinite(guidance) || guidance < 0 || guidance > 20) throw new Error('guidance 必須是 0 到 20 的數字');
-                            const opt = body.opt === 'sgd' ? 'sgd' : 'adam', lr = body.lr != null ? Number(body.lr) : (opt === 'sgd' ? 0.05 : 0.01);
-                            if (!Number.isFinite(lr) || lr <= 0) throw new Error('lr 必須是正數');
-                            let cfg = { H: 8, W: 8, C: 1, patch: 2, d: 16, F: 32, heads: 2, L: 2, T: 100 };
-                            const betas = DCo.betasLinear(cfg.T, 1e-4, 0.02), abar = DCo.alphaBars(betas);
+                            if (body.opt === 'sgd') throw new Error('移植版用 AdamW（照 diffusers 官方訓練範例），不提供 sgd');
+                            const pred = body.pred == null ? 'epsilon' : String(body.pred); if (['epsilon', 'sample', 'v_prediction'].indexOf(pred) < 0) throw new Error('pred 只能是 epsilon、sample 或 v_prediction（diffusers 的 prediction_type）');
+                            let cfg = { H: 8, W: 8, C: 1, patch: 2, d: 16, heads: 2, L: 2, T: 100 };
                             const seeds = Array.isArray(body.seeds) && body.seeds.length ? body.seeds.map((x) => Number(x)) : Array.from({ length: steps }, (_, i) => i + 1);
                             if (seeds.some((x) => !Number.isInteger(x) || x < 0)) throw new Error('seeds 必須是非負整數');
-                            // 資料來源二選一：images（每張 H×W 灰階或 H×W×3 彩色，值 -0.5 到 0.5，最多 64 張；可再帶 texts：每張一句描述）或 seeds（合成灰階圖樣）
+                            // 資料來源二選一：images（每張 H×W 灰階或 H×W×3 彩色，值 -0.5 到 0.5，最多 128 張；可再帶 texts：每張一句描述）或 seeds（合成灰階圖樣）
                             let imgs = null, caps = null;
                             if (Array.isArray(body.images) && body.images.length) {
                                 if (body.images.length > MAXIMG) throw new Error('images 最多 ' + MAXIMG + ' 張');
-                                // 邊長：body.size，沒給就從第一張圖的長度推（彩色 size×size×3、灰階 size×size）；只收 8、16、32
-                                const len0 = body.images[0] && body.images[0].length, sizeOf = (c) => Math.round(Math.sqrt(len0 / c));
+                                const len0 = body.images[0] && body.images[0].length;
                                 let size = body.size != null ? parseInt(body.size, 10) : ([8, 16, 32].find((z) => len0 === z * z * 3 || len0 === z * z) || 8);
                                 if ([8, 16, 32].indexOf(size) < 0) throw new Error('size 只能是 8、16 或 32');
                                 const md = Object.assign(modelFor(size), body.model && typeof body.model === 'object' ? body.model : {});
-                                md.F = body.model && body.model.F ? body.model.F : md.d * 2;
-                                cfg = Object.assign({ H: size, W: size, C: 1, T: 100 }, md);
+                                if (md.cEvery) throw new Error('每區塊加條件（cEvery）是舊的自設計模型的選項，diffusers 的 PixArt 沒有，已不提供');
+                                cfg = Object.assign({ H: size, W: size, C: 1, T: 100 }, { d: md.d, heads: md.heads, L: md.L, patch: md.patch });
                                 if (size % cfg.patch || cfg.d % cfg.heads || cfg.d > 128 || cfg.L > 6) throw new Error('model 設定不合理（邊長要能被 patch 整除、d 要能被 heads 整除、d ≤ 128、L ≤ 6）');
                                 cfg.C = len0 === cfg.H * cfg.W * 3 ? 3 : 1;
                                 const want = cfg.H * cfg.W * cfg.C;
@@ -698,64 +698,54 @@
                                     caps = body.texts.map((x) => String(x == null ? '' : x).trim());
                                     if (caps.some((x) => x)) { textCond = true; cfg.textCond = true; cfg.Tt = MAXTOK; }
                                 }
+                            } else {
+                                const uniq = Array.from(new Set(seeds)).slice(0, 64);
+                                imgs = uniq.map((sd) => DCo.synthGray(sd, cfg.H, cfg.W));
                             }
                             captions = caps;
-                            trainImages = (imgs ? imgs.slice(0, 4) : Array.from(new Set(seeds)).slice(0, 4).map((sd) => DCo.synthGray(sd, cfg.H, cfg.W))).map((a) => Array.from(a, (v) => Math.round(v * 10000) / 10000));
-                            const D = DCo.ditDims(cfg);
-                            // 訓練資料改成「現場產生」：樣本由種子與資料來源決定（DCo.trainItemGen，與 python 的 TrainGen 同式），不把整批先算好放進工作檔
-                            // 理由：整批 items 的 JSON 會超過 V8 單一字串長度上限（8000 步約 2.5 億字元，20000 步超過上限）
-                            // 訓練時以 15% 的機率丟掉條件（空條件），之後取樣才能做無分類器引導；沒有描述的圖一律空條件
-                            const genOpts = { H: cfg.H, W: cfg.W, C: cfg.C, patch: cfg.patch, T: cfg.T, imgs: imgs || null, caps: imgs ? caps : null, seeds: imgs ? null : seeds, textCond: textCond, drop: 0.15, steps: steps, schedule: body.schedule === 'cos' ? 'cos' : null, lr: lr };
-                            const itemGen = DCo.trainItemGen(genOpts);
-                            const srcJob = Object.assign({}, genOpts, { imgs: imgs ? imgs.map((a) => Array.from(a)) : null });   // 精簡工作檔的資料來源（cpu-py 用）
+                            trainImages = imgs.slice(0, 4).map((a) => Array.from(a, (v) => Math.round(v * 10000) / 10000));
                             if (textCond) {
                                 const uniq = []; caps.forEach((c) => { if (c && uniq.indexOf(c) < 0) uniq.push(c); });
                                 promptCaps = uniq.slice(0, 4); promptToks = promptCaps.map((c) => DCo.encodeText(c, MAXTOK)); sampleN = Math.max(1, Math.min(4, parseInt(body.sampleK, 10) || 2));
                             }
-                            const initW = DCo.ditInit(cfg, 7);
-                            // 初始縮放（只縮嵌入表與條件投影，其餘權重不動）
-                            if (body.initScale && typeof body.initScale === 'object') for (const kk of ['Emb', 'Wc']) if (initW[kk] && body.initScale[kk] != null) { const sc = Number(body.initScale[kk]); if (!Number.isFinite(sc) || sc <= 0 || sc > 100) throw new Error('initScale 必須是 0 到 100 的數字'); initW[kk] = initW[kk].map((v) => v * sc); }
-                            spec = { cfg: cfg, lr: lr, opt: opt, itemGen: itemGen, srcJob: srcJob, init: initW, steps: steps };
+                            const lr = body.lr != null ? Number(body.lr) : (cfg.d <= 16 ? 1e-3 : 3e-4);
+                            if (!Number.isFinite(lr) || lr <= 0) throw new Error('lr 必須是正數');
+                            const batch = Math.max(1, Math.min(16, parseInt(body.batch, 10) || Math.min(8, imgs.length)));
+                            spec = { cfg: cfg, lr: lr, pred: pred, batch: batch, imgs: imgs, caps: caps, steps: steps, schedule: body.schedule === 'cos' ? 'cos' : null, drop: textCond ? 0.1 : 0 };
                         } catch (e) { return bad(400, String((e && e.message) || e)); }
-                        const reset = () => { DF.records = []; DF.error = null; DF.samples = null; DF.trainImages = trainImages; DF.dataKind = dataKind; DF.textCond = textCond; DF.captions = captions; DF.promptCaptions = promptCaps; DF.cfg = spec.cfg; DF.P = null; DF.weights = null; DF.guidance = guidance; };
+                        const reset = () => { DF.records = []; DF.error = null; DF.samples = null; DF.trainImages = trainImages; DF.dataKind = dataKind; DF.textCond = textCond; DF.captions = captions; DF.promptCaptions = promptCaps; DF.cfg = spec.cfg; DF.pred = spec.pred; DF.W = null; DF.weights = null; DF.guidance = guidance; };
                         if (body.resumeFrom) { resumeFrom = String(body.resumeFrom); resumeMore = parseInt(body.more, 10) || 0; if (resumeMore <= 0) return bad(400, '續訓要再訓練的步數 more 必須是正整數'); }
                         if (Array.isArray(body.ckptAt)) ckptAt = body.ckptAt.map((x) => parseInt(x, 10)).filter((x) => x > 0);
-                        // 每步批次（預設 8，但不超過圖片張數；沒有圖片（seeds 合成）就 1）。舊的工作檔沒有 batch 欄位，python 端仍用 1，照舊載入
-                        const diffBatch = (spec.srcJob && Array.isArray(spec.srcJob.imgs) && spec.srcJob.imgs.length) ? Math.max(1, Math.min(8, spec.srcJob.imgs.length)) : 1;
-                        if (backend === 'cudaweb' && (resumeFrom || ckptAt.length)) return bad(409, '顯示卡端的存檔與續訓還沒完成（缺口），請改用 cpu-py');
-                        if (backend === 'cudaweb') {
-                            if (spec.cfg.cEvery) return bad(409, '每區塊加條件（cEvery）目前只在處理器端（cpu-py）實作，顯示卡端還沒有，請改用 cpu-py');
-                            const G = h.llmFullGpu ? await h.llmFullGpu() : null;
-                            if (!G || !G.device) return bad(409, 'cudaweb 不可用：' + ((G && G.reason) || '這個環境沒有 WebGPU 裝置（需要在渲染行程裡執行）'));
-                            if (typeof G.extend !== 'function') return bad(409, 'cudaweb 擴散路由缺少 extend（渲染行程尚未提供 full_param_step_device 的 extend）');
-                            const Pm = DDv.hostParams(spec.init, spec.cfg);
-                            DF.state = 'running'; DF.backend = 'cudaweb'; DF.name = name; DF.jobId = null; reset();
+                        if (backend === 'js-port' && (resumeFrom || ckptAt.length)) return bad(409, 'JS 移植版暫時沒有檢查點存檔與續訓（缺口）；請改用 cpu-py（檢查點 v2，diffusers state_dict 鍵名）');
+                        if (backend === 'js-port') {
+                            const tr = DCo.createTrainer({ cfg: spec.cfg, seed: 7, lr: spec.lr, batch: spec.batch, pred: spec.pred, imgs: spec.imgs, caps: spec.caps, drop: spec.drop, steps: spec.steps, schedule: spec.schedule, emaDecay: 0.999, clip: 1, wd: 0.01 });
+                            DF.state = 'running'; DF.backend = 'js-port'; DF.name = name; DF.jobId = null; reset();
                             DF.run = (async () => {
-                                const optState = { m: {}, v: {} };
                                 for (let k = 0; k < spec.steps; k++) {
-                                    const it = spec.itemGen.next(), t0 = Date.now();
-                                    const r = await DDv.ditStepDevice({ nn: G.nn, device: G.device, cfg: spec.cfg, P: Pm, xt: it.xt, eps: it.eps, t: it.t, lr: it.lr != null ? it.lr : spec.lr, extend: G.extend, tok: it.tok, opt: spec.opt, optState: optState, k: k + 1 });
-                                    DF.records.push({ step: k + 1, loss: r.loss, ms: Date.now() - t0 });
+                                    const t0 = Date.now(), r = DCo.trainStep(tr);
+                                    DF.records.push({ step: r.step, loss: r.loss, ms: Date.now() - t0 });
+                                    await new Promise((res) => setTimeout(res, 0));   // 讓出事件圈，狀態查詢才能回應
                                 }
-                                // 訓練後權重取樣：DDIM 十步；有文字就對每個訓練描述各畫 sampleN 張（引導係數 guidance），沒有文字就畫 sampleN 張無條件的
-                                const sm = await DDv.ditSampleDevice({ nn: G.nn, device: G.device, cfg: spec.cfg, P: Pm, T: spec.cfg.T, steps: 10, n: sampleN, seed: 3, guidance: guidance, prompts: promptToks, extend: G.extend });
-                                const rnd4 = (a) => a.map((v) => Math.round(v * 10000) / 10000);
-                                DF.samples = { n: sampleN, H: spec.cfg.H, W: spec.cfg.W, C: spec.cfg.C, ddimSteps: 10, finite: sm.finite, guidance: textCond ? guidance : null, groups: sm.groups.map((g, i) => ({ caption: (promptCaps && promptCaps[i]) || '', images: g.images.map(rnd4) })) };
-                                DF.samples.images = DF.samples.groups[0].images;
-                                DF.P = Pm; DF.state = 'done';
-                            })().catch((e) => { DF.state = 'error'; DF.error = String((e && e.message) || e); log('擴散（cudaweb）失敗：' + DF.error, { level: 'error' }); });
-                            log('擴散（cudaweb）開始：' + name + '，' + spec.steps + ' 步' + (textCond ? '，有文字條件' : ''));
-                            return ok({ started: true, backend: 'cudaweb', steps: spec.steps, textCond: textCond });
+                                // 訓練後用 EMA 權重（diffusers 官方範例的取樣慣例）取樣：DDIM 十步；有文字就對每個訓練描述各畫 sampleN 張（引導係數 guidance），沒有文字就畫 sampleN 張不依文字的
+                                const sm = DCo.sample(tr.ema.shadow, spec.cfg, { steps: 10, n: sampleN, seed: 3, guidance: guidance, prompts: promptToks, pred: spec.pred });
+                                DF.samples = normSamples(Object.assign({}, sm, { groups: sm.groups }), promptCaps); DF.samples.guidance = textCond ? guidance : null;
+                                DF.W = tr.ema.shadow; DF.state = 'done';
+                            })().catch((e) => { DF.state = 'error'; DF.error = String((e && e.message) || e); log('擴散（js-port）失敗：' + DF.error, { level: 'error' }); });
+                            log('擴散（js-port，' + ENGINE + '）開始：' + name + '，' + spec.steps + ' 步' + (textCond ? '，有文字條件' : ''));
+                            return ok(Object.assign({ started: true, backend: 'js-port', steps: spec.steps, textCond: textCond }, engineInfo()));
                         }
-                        // cpu-py：工作檔交給主行程（llm_full_cpu.py 的 diffusion 區塊）；訓練後送出權重，之後的取樣（/api/diffusion/sample）從它開始
+                        // cpu-py：工作檔交給主行程（llm_full_cpu.py 的 diffusion 區塊 → diffusion_port_job.py）；訓練後送回 EMA 與原始權重（diffusers 鍵名），之後的取樣（/api/diffusion/sample）在本行程用移植版做
                         if (!h.desktop) return bad(400, NOT_DESKTOP);
-                        const r = await callHost('studio_llmfull_start', { name, job: { diffusion: { cfg: spec.cfg, lr: spec.lr, opt: spec.opt, items: [], src: Object.assign({}, spec.srcJob, { steps: spec.steps * diffBatch }), init: spec.init, dtype: 'float32', sample: { k: 10, n: sampleN, seed: 3, guidance: guidance, prompts: promptToks }, emit_weights: true, T: spec.cfg.T, ckpt_at: ckptAt, batch: diffBatch }, steps: spec.steps, cfg: spec.cfg, lr: spec.lr, wd: 0, clip: 1, seed: 7 }, rows: [], masks: null, initB64: null, resumeJobId: null, diffusionResumeFrom: resumeFrom, diffusionMore: resumeMore }, 60000);
+                        const jobD = { cfg: spec.cfg, lr: spec.lr, batch: spec.batch, pred: spec.pred, drop: spec.drop, steps: resumeFrom ? resumeMore : spec.steps, seed: 7, emaDecay: 0.999, clip: 1, wd: 0.01, schedule: spec.schedule, dtype: 'float32' };
+                        const fields = DCo.fingerprintFields(jobD);
+                        const dj = Object.assign({}, jobD, { src: { imgs: spec.imgs.map((a) => Array.from(a)), caps: spec.caps }, fingerprint: DCo.fingerprintHash(fields), fingerprint_fields: fields, sample: { k: 10, n: sampleN, seed: 3, guidance: guidance, prompts: promptToks }, emit_weights: true, ckpt_at: ckptAt });
+                        const r = await callHost('studio_llmfull_start', { name, job: { diffusion: dj, steps: spec.steps, cfg: spec.cfg, lr: spec.lr, wd: 0, clip: 1, seed: 7 }, rows: [], masks: null, initB64: null, resumeJobId: null, diffusionResumeFrom: resumeFrom, diffusionMore: resumeMore }, 60000);
                         if (r.ok === false) return bad(409, r.error);
                         DF.state = 'running'; DF.backend = 'cpu-py'; DF.name = name; DF.jobId = r.jobId; DF.ckptDir = r.ckptDir || null; reset();
-                        log('擴散（cpu-py）開始：' + name + '，' + (resumeFrom ? '從檢查點續訓再 ' + resumeMore + ' 步' : spec.steps + ' 步') + (textCond ? '，有文字條件' : ''));
-                        return ok({ started: true, backend: 'cpu-py', jobId: r.jobId, steps: spec.steps, textCond: textCond, ckptDir: r.ckptDir || null, resumeFrom: resumeFrom, resumeMore: resumeMore });
+                        log('擴散（cpu-py，vendored diffusers）開始：' + name + '，' + (resumeFrom ? '從檢查點續訓再 ' + resumeMore + ' 步' : spec.steps + ' 步') + (textCond ? '，有文字條件' : ''));
+                        return ok(Object.assign({ started: true, backend: 'cpu-py', jobId: r.jobId, steps: spec.steps, textCond: textCond, ckptDir: r.ckptDir || null, resumeFrom: resumeFrom, resumeMore: resumeMore }, engineInfo()));
                     }
-                    // 訓練後輸入一句話取樣：text 空白＝不用文字；模型沒用文字訓練時，文字被忽略並說明（退回無條件）
+                    // 訓練後輸入一句話取樣：text 空白＝不用文字；模型沒用文字訓練時，文字被忽略並說明（退回不依文字）。兩個後端都用移植版（JS）對 EMA 權重取樣。
                     if (method === 'POST' && P === '/api/diffusion/sample') {
                         if (DF.state !== 'done' || !DF.cfg) return bad(409, '還沒有訓練好的模型：請先完成一次畫圖訓練');
                         const textsIn = Array.isArray(body.texts) ? body.texts.slice(0, 16).map((x) => String(x == null ? '' : x).trim()) : null;
@@ -763,32 +753,23 @@
                         const w = body.guidance == null ? GUIDE_DEF : Number(body.guidance); if (!Number.isFinite(w) || w < 0 || w > 20) return bad(400, 'guidance 必須是 0 到 20 的數字');
                         const n = Math.max(1, Math.min(8, parseInt(body.n, 10) || 4)), seed = Number.isInteger(Number(body.seed)) ? Math.max(0, Number(body.seed)) : 3;
                         const useText = !!(DF.cfg.textCond && text), tok = useText ? DCo.encodeText(text, MAXTOK) : null;
-                        // texts（多句）：每句各畫 n 張，一次取樣；空字串那句是不依文字
                         const promptList = textsIn ? textsIn.map((x) => (DF.cfg.textCond && x) ? DCo.encodeText(x, MAXTOK) : []) : (tok ? [tok] : null);
-                        let groups;
-                        if (DF.backend === 'cudaweb') {
-                            const G = h.llmFullGpu ? await h.llmFullGpu() : null;
-                            if (!G || !G.device || !DF.P) return bad(409, 'cudaweb 取樣不可用：' + ((G && G.reason) || '訓練後的權重已不在記憶體'));
-                            try { groups = (await DDv.ditSampleDevice({ nn: G.nn, device: G.device, cfg: DF.cfg, P: DF.P, T: DF.cfg.T, steps: 10, n: n, seed: seed, guidance: w, prompts: promptList, extend: G.extend })).groups; } catch (e) { return bad(500, '取樣失敗：' + String((e && e.message) || e)); }
-                        } else {
-                            if (!DF.weights) return bad(409, 'cpu-py 取樣不可用：訓練後的權重還沒送回來');
-                            if (!h.desktop) return bad(400, NOT_DESKTOP);
-                            const st = await callHost('studio_llmfull_start', { name: String(DF.name) + '-s', job: { diffusion: { cfg: DF.cfg, lr: 0.01, items: [], init: DF.weights, dtype: 'float32', sample: { k: 10, n: n, seed: seed, guidance: w, prompts: promptList }, T: DF.cfg.T }, steps: 0, cfg: DF.cfg, lr: 0.01, wd: 0, clip: 1, seed: 7 }, rows: [], masks: null, initB64: null, resumeJobId: null }, 60000);
-                            if (st.ok === false) return bad(409, st.error);
-                            let stt = null;
-                            for (let i = 0; i < 400; i++) { await new Promise((res) => setTimeout(res, 300)); stt = await callHost('studio_llmfull_status', { jobId: st.jobId }, 20000); if (stt.ok === false || stt.state !== 'running') break; }
-                            if (!stt || stt.ok === false || stt.state !== 'done' || !stt.samples) return bad(502, 'cpu-py 取樣失敗：' + ((stt && stt.error) || '沒有收到取樣結果'));
-                            groups = Array.isArray(stt.samples.groups) ? stt.samples.groups : [{ images: stt.samples.images || [] }];
+                        let W = DF.W;
+                        if (!W) {
+                            if (!DF.weights || !DF.weights.ema) return bad(409, '取樣不可用：訓練後的權重還沒送回來');
+                            try { W = DF.W = DCo.loadStateDict(DF.weights.ema, DF.cfg); } catch (e) { return bad(500, '載入權重失敗：' + String((e && e.message) || e)); }
                         }
+                        let groups;
+                        try { groups = DCo.sample(W, DF.cfg, { steps: 10, n: n, seed: seed, guidance: w, prompts: promptList, pred: DF.pred }).groups; } catch (e) { return bad(500, '取樣失敗：' + String((e && e.message) || e)); }
                         const rnd4 = (a) => a.map((v) => Math.round(v * 10000) / 10000);
-                        return ok({ groups: textsIn ? groups.map((g, i) => ({ text: textsIn[i], images: g.images.map(rnd4) })) : undefined, images: groups[0].images.map(rnd4), H: DF.cfg.H, W: DF.cfg.W, C: DF.cfg.C || 1, guidance: w, n: n, seed: seed, text: text, textUsed: useText, textCond: !!DF.cfg.textCond, backend: DF.backend, note: !DF.cfg.textCond && text ? '這次訓練的資料沒有文字，所以文字被忽略，畫的是不依文字的圖。' : null });
+                        return ok(Object.assign({ groups: textsIn ? groups.map((g, i) => ({ text: textsIn[i], images: g.images.map(rnd4) })) : undefined, images: groups[0].images.map(rnd4), H: DF.cfg.H, W: DF.cfg.W, C: DF.cfg.C || 1, guidance: w, n: n, seed: seed, text: text, textUsed: useText, textCond: !!DF.cfg.textCond, note: !DF.cfg.textCond && text ? '這次訓練的資料沒有文字，所以文字被忽略，畫的是不依文字的圖。' : null }, engineInfo()));
                     }
                     return bad(404, '沒有這個擴散路由');
                 }
                 if (P.indexOf('/api/llmfull/') === 0) {
                     const LF = S.llmfull || (S.llmfull = { backend: null, name: null, state: 'idle', error: null, records: [], ckpt: null, checkpoint: null, jobId: null, run: null });
                     // A1 能力查詢：引導入口的 MoE 標示依這裡的旗標（cpuPy＝cpu-py 路由已接；cudaweb＝cudaweb 的 MoE 裝置路徑已接，目前 false）
-                    if (method === 'GET' && P === '/api/llmfull/capabilities') return ok({ moe: { cpuPy: true, cudaweb: false }, diffusion: { cpuPy: true, cudaweb: true, cudawebRoute: 'needs-extend-from-renderer', textCond: true, guidance: true, maxStepsPerRun: 12000, cumulativeByResume: true, resumeCpuPy: true, resumeCudaweb: false } });
+                    if (method === 'GET' && P === '/api/llmfull/capabilities') return ok({ moe: { cpuPy: true, cudaweb: false }, diffusion: { cpuPy: true, jsPort: true, cudaweb: false, cudawebReason: '顯示卡（WGSL）版的擴散模型還沒完成移植', engine: DCo.SOURCE.replace('diffusers v0.35.2 ', '') + '（移植自 diffusers v0.35.2）', textCond: true, guidance: true, maxStepsPerRun: 12000, cumulativeByResume: true, resumeCpuPy: true, resumeJsPort: false } });
                     if (method === 'GET' && P === '/api/llmfull/status') {
                         if (LF.backend === 'cpu-py' && LF.jobId && LF.state === 'running') { const r = await callHost('studio_llmfull_status', { jobId: LF.jobId }, 20000); if (r.ok !== false) { LF.records = r.records || LF.records; LF.state = r.state || LF.state; LF.error = r.error || LF.error; LF.ckpt = r.ckpt || LF.ckpt; } }
                         return ok({ backend: LF.backend, name: LF.name, state: LF.state, error: LF.error, records: LF.records.slice(-500), ckpt: LF.ckpt, selection: LF.selection || null });

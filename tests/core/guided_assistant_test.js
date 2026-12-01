@@ -14,7 +14,7 @@ const CONV = [file('chat.jsonl', jl([{ messages: [{ role: 'user', content: 'a' }
 const THINK = [file('t.jsonl', jl([{ messages: [{ role: 'user', content: 'a' }, { role: 'assistant', content: '<think>x</think>b' }] }]))];
 const TOOL = [file('tc.jsonl', jl([{ prompt: 'p', tool_calls: [{ name: 'add' }], response: 'r' }]))];
 const IMG = [{ name: 'a.png', size: 300 }, { name: 'b.png', size: 300 }, file('a.txt', '紅色方塊')];
-const CAPS = { diffusion: { cpuPy: true, cudaweb: true }, moe: { cpuPy: true, cudaweb: true } };
+const CAPS = { diffusion: { cpuPy: true, jsPort: true, cudaweb: false }, moe: { cpuPy: true, cudaweb: true } };
 const PROF_CONV = () => D.profileData(CONV);
 const PROF_UNKNOWN = () => D.profileData([]);
 

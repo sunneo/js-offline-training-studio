@@ -5,7 +5,7 @@
 //  3. 真跑（需要 python 與 torch，沒有就略過並說明）：把路由產生的工作檔交給 python/diffusion_cpu.py 訓練，確認取樣出 n 張、每張 H×W、數值有限、不同種子的圖不同。
 const fs = require('fs'), os = require('os'), path = require('path'), cp = require('child_process');
 const Storage = require('../../core/storage_core.js');
-const DCo = require('../../core/diffusion_core.js');
+const DCo = require('../../legacy/core/diffusion_core.js');
 const { createServer } = require('../../host/studio_server_core.js');
 let ok = 0; const bad = [];
 const check = (n, c, x) => { if (c) ok++; else { bad.push(n); console.log('FAIL', n, x === undefined ? '' : JSON.stringify(x).slice(0, 300)); } };
@@ -34,7 +34,7 @@ function mk(hostOps) {
   r = await req('GET', '/api/diffusion/status');
   check('狀態帶回取樣圖（n、H、W、images）、訓練圖與資料來源', r.j && r.j.samples && r.j.samples.n === 2 && r.j.samples.images.length === 2 && r.j.samples.images[0].length === 64 && r.j.dataKind === 'images' && r.j.trainImages && r.j.trainImages.length === 2, r.j && Object.keys(r.j));
   // 瀏覽器端（嵌入）時 factory 裡沒有 root：取樣不能引用它（2026-11-30 真桌面版：root is not defined）
-  const dsrc = fs.readFileSync(path.join(__dirname, '..', '..', 'training', 'dit_device.js'), 'utf8');
+  const dsrc = fs.readFileSync(path.join(__dirname, '..', '..', 'legacy', 'training', 'dit_device.js'), 'utf8');
   check('dit_device 的取樣在 factory 內不引用 root（瀏覽器嵌入時會沒有定義）', !/root.Fa/.test(dsrc.slice(dsrc.indexOf('async function ditSampleDevice'))));
   // 3. 真跑
   const pick = (() => { for (const c of [['python', []], ['py', ['-3']]]) { try { cp.execFileSync(c[0], c[1].concat(['-c', 'import torch']), { stdio: 'ignore' }); return c; } catch (e) { /* 下一個 */ } } return null; })();
@@ -45,7 +45,7 @@ function mk(hostOps) {
     await req2('POST', '/api/diffusion/start', { name: 'd-real', backend: 'cpu-py', steps: 60, seeds: [1, 2, 3], sampleK: 3 });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fa-diff-')); const jp = path.join(dir, 'job.json');
     fs.writeFileSync(jp, JSON.stringify(captured.job.diffusion));
-    const out = cp.execFileSync(pick[0], pick[1].concat([path.join(__dirname, '..', '..', 'python', 'diffusion_cpu.py'), '--job', jp]), { encoding: 'utf8', timeout: 240000, maxBuffer: 1 << 28 });
+    const out = cp.execFileSync(pick[0], pick[1].concat([path.join(__dirname, '..', '..', 'legacy', 'python', 'diffusion_cpu.py'), '--job', jp]), { encoding: 'utf8', timeout: 240000, maxBuffer: 1 << 28 });
     const lines = out.split('\n').filter(Boolean).map((l) => JSON.parse(l));
     const losses = lines.filter((l) => l.event === undefined && l.step !== undefined).map((l) => l.loss);
     const smp = lines.find((l) => l.event === 'sample');

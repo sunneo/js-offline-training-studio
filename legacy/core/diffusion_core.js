@@ -1,6 +1,5 @@
-// 【舊實作，非移植，不作為對外主張，預設不用】本檔是自設計的最小 DiT（RMSNorm、SwiGLU、時間向量加到每個 token），不是 diffusers 的移植。
-// 對外說明與產品路徑請改用移植版（js-gpgpu ops/pixart_cpu.js、ops/pixart_load.js，來源：diffusers v0.35.2 PixArtTransformer2DModel，Apache-2.0）。
-// 保留原因：現有測試與頁面仍引用本檔，待移植版接上整步訓練後再搬到 legacy/。
+// 舊實作，非移植，不作為對外主張，預設不用：本檔是自設計的小 DiT（RMSNorm、SwiGLU、時間向量加到每個 token），不是 diffusers 的移植。
+// 產品與頁面不引用本檔；產品路徑是 core/diffusion_port_core.js（移植自 diffusers v0.35.2 的 PixArt）。保留原因：讀舊檢查點（版本 1）、歷史數字的出處。
 (function (root, factory) { if (typeof module === 'object' && module.exports) module.exports = factory(); else (root.FaDiffusionCore = factory()); })(typeof self !== 'undefined' ? self : this, function () {
 'use strict';
 // 擴散模型的純函式（P7 最薄版）：噪聲排程（線性與餘弦）、前向加噪 q_sample、以 epsilon 為預測目標的損失、

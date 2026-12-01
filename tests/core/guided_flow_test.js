@@ -23,23 +23,24 @@ check('主題：語言模型、看圖說話可用；畫圖依伺服器回報的�
   const none = G.topicState(by('draw'), null);
   assert.strictEqual(none.available, false); assert.ok(/能力回報/.test(none.reason));
   assert.strictEqual(G.planGuided({ topic: 'draw' }).ok, false);
-  const off = G.topicState(by('draw'), { diffusion: { cpuPy: false, cudaweb: false } });
+  const off = G.topicState(by('draw'), { diffusion: { cpuPy: false, jsPort: false, cudaweb: false } });
   assert.strictEqual(off.available, false); assert.ok(/^尚未提供/.test(off.reason));
   assert.strictEqual(G.topicState(by('draw'), { diffusion: { cpuPy: true, cudaweb: false } }).available, true);
+  assert.strictEqual(G.topicState(by('draw'), { diffusion: { jsPort: true, cudaweb: false } }).available, true);
   assert.strictEqual(G.topicState(by('lm'), null).available, true);
 });
-check('畫圖的選擇結果：後端依能力（兩個都有時先 cudaweb；只有 cpu-py 就 cpu-py），步數與張數夾在範圍內', () => {
-  const both = G.planGuided({ topic: 'draw', caps: { diffusion: { cpuPy: true, cudaweb: true } } });
-  assert.strictEqual(both.ok, true); assert.strictEqual(both.format, 'diffusion'); assert.strictEqual(both.backend, 'cudaweb');
-  assert.deepStrictEqual(both.backends, ['cudaweb', 'cpu-py']);
+check('畫圖的選擇結果：後端依能力（有 js-port 先 js-port；只有 cpu-py 就 cpu-py；WGSL 版未完成，不列 cudaweb），步數與張數夾在範圍內', () => {
+  const both = G.planGuided({ topic: 'draw', caps: { diffusion: { cpuPy: true, jsPort: true, cudaweb: false } } });
+  assert.strictEqual(both.ok, true); assert.strictEqual(both.format, 'diffusion'); assert.strictEqual(both.backend, 'js-port');
+  assert.deepStrictEqual(both.backends, ['js-port', 'cpu-py']);
   assert.strictEqual(both.draw.steps, 1200); assert.strictEqual(both.draw.sampleK, 4);
-  const pick = G.planGuided({ topic: 'draw', backend: 'cpu-py', steps: 9999, sampleK: 99, caps: { diffusion: { cpuPy: true, cudaweb: true } } });
+  const pick = G.planGuided({ topic: 'draw', backend: 'cpu-py', steps: 9999, sampleK: 99, caps: { diffusion: { cpuPy: true, jsPort: true, cudaweb: false } } });
   assert.strictEqual(pick.backend, 'cpu-py'); assert.strictEqual(pick.draw.steps, 3000); assert.strictEqual(pick.draw.sampleK, 8);
-  const cpu = G.planGuided({ topic: 'draw', backend: 'cudaweb', caps: { diffusion: { cpuPy: true, cudaweb: false } } });
+  const cpu = G.planGuided({ topic: 'draw', backend: 'cudaweb', caps: { diffusion: { cpuPy: true, jsPort: false, cudaweb: false } } });
   assert.strictEqual(cpu.backend, 'cpu-py');
   assert.ok(cpu.notes.some((x) => /沒有描述就只能畫不依文字的圖/.test(x)));
   assert.strictEqual(cpu.draw.textCond, false);
-  assert.strictEqual(G.planGuided({ topic: 'draw', caps: { diffusion: { cpuPy: true, cudaweb: true, textCond: true } } }).draw.textCond, true);
+  assert.strictEqual(G.planGuided({ topic: 'draw', caps: { diffusion: { cpuPy: true, jsPort: true, cudaweb: false, textCond: true } } }).draw.textCond, true);
   assert.ok(/畫圖/.test(G.summaryLine(both, { gpu: true })) && /處理器/.test(G.summaryLine(cpu, { gpu: false })));
 });
 check('能力是集合：空＝一般對話、各自一種、兩個都勾＝組合格式（與勾選順序無關）', () => {

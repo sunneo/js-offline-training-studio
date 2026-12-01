@@ -331,9 +331,9 @@ def run_moe(job):
 
 
 def run(job):
-    if job.get("diffusion"):   # P7：擴散（最小 DiT）路由；工作檔的 diffusion 區塊見 diffusion_cpu.py
-        import diffusion_cpu
-        return diffusion_cpu.run(job["diffusion"])
+    if job.get("diffusion"):   # 擴散路由：移植自 diffusers v0.35.2 的 PixArt（python/vendor/diffusers_port）；工作檔的 diffusion 區塊見 diffusion_port_job.py
+        import diffusion_port_job
+        return diffusion_port_job.run(job["diffusion"])
     if job.get("vision"):   # B3：VLM 路由（最小視覺編碼器＋LM 前置嵌入；見 vlm_route_cpu.py）
         import vlm_route_cpu
         return vlm_route_cpu.run_vlm(job, decode_tensors, emit)

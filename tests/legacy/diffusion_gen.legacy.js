@@ -9,7 +9,7 @@ const os = require('os');
 const path = require('path');
 const cp = require('child_process');
 const assert = require('assert');
-const DCo = require('../../core/diffusion_core.js');
+const DCo = require('../../legacy/core/diffusion_core.js');
 const G = require('../../core/guided_entry.js');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -17,7 +17,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'diffgen-'));
 const steps = 3;
 
 function runPy(f) {
-  const out = cp.execFileSync('python', [path.join(ROOT, 'python', 'diffusion_cpu.py'), '--job', f], { encoding: 'utf8', maxBuffer: 1 << 26 });
+  const out = cp.execFileSync('python', [path.join(ROOT, 'legacy', 'python', 'diffusion_cpu.py'), '--job', f], { encoding: 'utf8', maxBuffer: 1 << 26 });
   return out.split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
 }
 

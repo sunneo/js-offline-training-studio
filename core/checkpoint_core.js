@@ -12,6 +12,8 @@ const u8of = (x) => (x instanceof Uint8Array ? x : new Uint8Array(x));
 const textBytes = (str) => (hasBuf ? Buffer.from(str, 'utf8') : new TextEncoder().encode(str));
 
 const FORMAT = 'fa-ckpt', VERSION = 1;
+// 擴散檢查點（kind＝diffusion）：版本 2＝diffusers state_dict 鍵名的移植版格式（core/diffusion_port_core.js）；版本 1 是舊的自設計模型（legacy/，可讀、不能續訓到移植版）
+const DIFFUSION_VERSION = 2;
 const TENSOR_FILES = ['lora_A.f32', 'lora_B.f32', 'opt_m.f32', 'opt_v.f32'];
 // 續訓相容欄位：任一不符就拒絕續訓、提示以新資產 fork（後端與裝置不在其中，允許不同，只記錄）
 const COMPAT_FIELDS = ['base', 'base_sha256', 'rank', 'alpha', 'target_modules', 'prompt_format_version', 'tool_catalog_sha256'];
@@ -94,11 +96,12 @@ function verifyChecksums(cp) {
 function validateCkptJson(c) {
   const errs = [];
   if (!c || c.format !== FORMAT) errs.push('format 不是 ' + FORMAT);
+  else if (c.kind === 'diffusion') { if (c.version !== DIFFUSION_VERSION && c.version !== 1) errs.push('擴散檢查點 version ' + c.version + ' 不認得（2＝移植版；1＝舊的自設計模型，可讀但不能續訓到 diffusers 移植版）'); }
   else if (c.version !== VERSION) errs.push('version ' + c.version + ' 不是 ' + VERSION + '（舊版要先遷移，目前沒有遷移器）');
   ['step', 'cursor', 'rng', 'optimizer', 'data_sha256', 'compat', 'produced_by'].forEach((k) => { if (c && c[k] === undefined) errs.push('缺欄位 ' + k); });
   if (c && c.dtype !== 'float32') errs.push('dtype 必須是 float32');
-  // pcg32：語言模型的資料游標；lcg：擴散的資料生成（與 diffusion_core.trainItemGen 同式，快照為 rs）
-  if (c && c.rng && c.rng.algo !== 'pcg32' && c.rng.algo !== 'lcg') errs.push('rng.algo 必須是 pcg32 或 lcg');
+  // pcg32：語言模型的資料游標；lcg：舊的自設計擴散模型（legacy）的資料生成；step-seeded：擴散移植版（每步隨機只由 seed 與步數決定）
+  if (c && c.rng && c.rng.algo !== 'pcg32' && c.rng.algo !== 'lcg' && c.rng.algo !== 'step-seeded') errs.push('rng.algo 必須是 pcg32、lcg 或 step-seeded');
   return { ok: errs.length === 0, errors: errs };
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -134,5 +137,5 @@ function resumeRecord(ckpt, toBackend, evalResult) {
     text: '由 ' + ckpt.produced_by.backend + ' 後端暫停、' + toBackend + ' 後端續訓（step=' + ckpt.step + '）' };
 }
 
-return { FORMAT, VERSION, TENSOR_FILES, COMPAT_FIELDS, TOL, sha256, PCG32, shuffleIndices, createCursor, nextIndices, encodeTensors, decodeTensors, makeCheckpoint, verifyChecksums, validateCkptJson, checkCompat, rel, compareLoss, maxRelDiff, compareSameBackendRun, trendWarning, resumeRecord };
+return { FORMAT, VERSION, DIFFUSION_VERSION, TENSOR_FILES, COMPAT_FIELDS, TOL, sha256, PCG32, shuffleIndices, createCursor, nextIndices, encodeTensors, decodeTensors, makeCheckpoint, verifyChecksums, validateCkptJson, checkCompat, rel, compareLoss, maxRelDiff, compareSameBackendRun, trendWarning, resumeRecord };
 });

@@ -1,0 +1,4 @@
+本目錄含 huggingface/diffusers v0.35.2 的原始檔（Apache License 2.0）。
+授權全文：LICENSE（與來源版本的授權檔相同）。
+改動清單：PATCHES.md（逐項列出 import 改寫、抽出的 EMAModel 與唯一的邏輯改動）。
+本目錄的 base.py 與 make_vendor.py 是本專案撰寫，不是 diffusers 的程式碼。

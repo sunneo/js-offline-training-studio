@@ -1,3 +1,5 @@
+# 舊實作，非移植，不作為對外主張，預設不用：本檔是自設計的小 DiT，不是 diffusers 的移植。產品與頁面不引用本檔；
+# 產品路徑是 python/diffusion_port_job.py（呼叫 python/vendor/diffusers_port，diffusers 0.35.2 原樣）。保留原因：讀舊檢查點（版本 1）、歷史數字的出處。
 """產生擴散核心的 PyTorch 期望值（tests/core/fixtures/diffusion_expected.json），供 tests/core/diffusion_core_test.js 逐值對拍。
 用法：python diffusion_make_expected.py --out <json>。只用 torch 在本機計算，不下載任何東西。"""
 import argparse, json, math

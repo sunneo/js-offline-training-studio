@@ -1,5 +1,16 @@
 # 變更記錄
 
+## 擴散（畫圖）切換到 diffusers 移植版（2026-12-01）
+
+- 產品的擴散路徑改為**移植自 diffusers v0.35.2**（Apache-2.0）的 PixArtTransformer2DModel、DDPMScheduler、DDIMScheduler、EMAModel 與官方訓練範例的迴圈：`core/diffusion_port_core.js`（接線，呼叫 js-gpgpu ≥ 1.8.0 的 `ops/pixart_*.js`）；cpu-py 後端是 `python/diffusion_port_job.py`（呼叫 `python/vendor/diffusers_port`，diffusers 0.35.2 原樣）。
+- 後端：`js-port`（JS 移植版，處理器）與 `cpu-py`（Python，diffusers）。顯示卡（WGSL）整模型版未完成，`cudaweb` 要求回 409 並說明；頁面與能力查詢標示目前引擎與裝置。JS 移植版暫時沒有檢查點存檔與續訓（缺口，請用 cpu-py）。
+- 檢查點 v2（`kind: diffusion`、`version: 2`、`rng.algo: step-seeded`）：張量鍵名是 diffusers 的 state_dict 鍵名（另有 `text_emb.weight`、`text_null_emb`）；`params／opt_m／opt_v／ema` 四個 fa-f32 檔；指紋欄位換成 PixArt 設定（family、source、H、W、C、patch、d、heads、L、T、pred、lr、batch、ema、clip…）。版本 1（舊的自設計模型）可讀，但明確拒絕續訓到移植版（`legacy/` 內保留舊載入器）。`python/diffusion_ckpt_v2.py` 與 JS 的 `packCkpt／restoreInto` 雙向互通（`tests/host/diffusion_port_job_test.js`）。
+- 驗收（實測，見測試）：
+  - `tests/core/diffusion_port_oracle_test.js`：python vendored 版（float64）以種子產生權重後匯出，JS 載入，三種預測目標、批次 2、空 caption 的前向、損失、全部參數的一步梯度、一步 AdamW 逐元素一致（容差 1e-6，最大誤差約 2.3e-7）；突變測試（一個權重放大 1%）必須失敗。
+  - `tests/core/diffusion_port_init_test.js`：初始化的 80 個張量名稱、形狀與 diffusers 完全相同，分布通過 Kolmogorov–Smirnov 檢定（聯合 α≈1e-3）並對 python 版統計量；沒有 adaLN 零初始化（diffusers 的這個類別沒有）；位置表對 diffusers 最大誤差 3e-8。
+- 搬到 `legacy/`：`core/diffusion_core.js`、`training/dit_device.js`、`python/diffusion_cpu.py`、`python/diffusion_make_expected.py`（檔頭標「舊實作，非移植，不作為對外主張，預設不用」）；舊測試改名 `tests/legacy/*.legacy.*`（不在測試執行器內）。產品與頁面不再引用 legacy。`python/diffusion_ckpt.py`（版本 1 的 python 讀寫）留在原處，因為實驗腳本 `python/diffusion_port.py` 還在用。
+- 與 diffusers 的偏離清單見 js-gpgpu CHANGELOG 1.8.0（位元組詞元取代文字編碼器、可學習空嵌入、初始化亂數、T＝100、CPU 引擎）。
+
 ## 標示（2026-12-01）
 
 - `training/dit_device.js`、`core/diffusion_core.js`：自設計的最小 DiT（RMSNorm、SwiGLU、時間向量加到 token），**舊實作，非移植，不作為對外主張，預設不用**。移植版在 js-gpgpu（`ops/pixart_cpu.js`、`ops/pixart_load.js`，來源 diffusers v0.35.2）。搬到 legacy/ 待接線後再做。

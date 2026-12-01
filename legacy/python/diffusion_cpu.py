@@ -1,3 +1,5 @@
+# 舊實作，非移植，不作為對外主張，預設不用：本檔是自設計的小 DiT，不是 diffusers 的移植。產品與頁面不引用本檔；
+# 產品路徑是 python/diffusion_port_job.py（呼叫 python/vendor/diffusers_port，diffusers 0.35.2 原樣）。保留原因：讀舊檢查點（版本 1）、歷史數字的出處。
 """擴散模型的 cpu-py 參考與訓練路由（P7 最薄版，torch，f32）。
 
   · 噪聲排程（線性、餘弦）、q_sample、ddim_step、epsilon 的 MSE：與 core/diffusion_core.js 同式，用來對拍。

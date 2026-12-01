@@ -15,7 +15,7 @@ const TREE = {
     { id: 'vlm', label: 'VLM（視覺語言模型）', status: 'available',
       note: 'VLM＝最小視覺編碼器（patch 線性嵌入＋位置＋線性投影，無注意力）接上語言模型的前置嵌入；影像是合成的（由種子決定的圖樣），不是真實照片。資料每行可帶 "image" 種子；影像位置不計損失，只計助理回覆。只在手動選的 cudaweb 或 cpu-py 上跑；尚未有真實影像或注意力式編碼器。' },
     { id: 'diffusion', label: 'Diffusion（擴散模型）', status: 'available', format: 'diffusion',
-      note: '畫圖＝最小版的小型擴散模型（小型 DiT：8×8 小圖、2 個區塊）：從雜訊一步一步去雜訊（DDIM）畫出圖。資料每張圖配一句描述時，訓練出來就能「輸入一句話、畫出圖」（文字轉位元組、嵌入後平均，加到時間向量；訓練時隨機丟掉一部分描述，取樣用引導係數調整多聽話）；資料沒有描述就只能畫不依文字的圖。它很小，只學得會簡單的顏色與圖樣，不是一般的文字生圖。只在手動選的 cudaweb 或 cpu-py 上跑（能力由伺服器回報）。' },
+      note: '畫圖＝擴散模型：引擎移植自 diffusers v0.35.2（Apache-2.0）的 PixArt 文字條件轉換器（PixArtTransformer2DModel）、DDPM／DDIM 排程、EMA 與官方訓練範例的迴圈；從雜訊一步一步去雜訊（DDIM）畫出圖。資料每張圖配一句描述時，訓練出來就能「輸入一句話、畫出圖」（文字用 UTF-8 位元組詞元，最多 24 個，經 caption 投影進交叉注意力；訓練時隨機丟掉一部分描述改用可學習的空嵌入，取樣用引導係數調整多聽話）；資料沒有描述就只能畫不依文字的圖。它很小，只學得會簡單的顏色與圖樣，不是一般的文字生圖。目前在處理器上跑（JS 移植版，或用 Python 呼叫 diffusers）；顯示卡（WGSL）版還沒完成移植。與 diffusers 的偏離（文字詞元、空嵌入、初始化的亂數、T＝100）列在 js-gpgpu 的 CHANGELOG。' },
   ],
 };
 
@@ -125,12 +125,12 @@ function topicState(t, caps) {
   if (!t.needsCap) return { available: t.status === 'available', reason: t.status === 'available' ? null : t.missing };
   const c = caps && caps[t.needsCap];
   if (!c) return { available: false, reason: '尚未取得伺服器的能力回報（這個版本的伺服器沒有' + t.label + '的訓練路由）。' };
-  if (!c.cpuPy && !c.cudaweb) return { available: false, reason: '尚未提供：伺服器回報' + t.label + '的訓練路由兩個後端都沒接上。' };
+  if (!c.cpuPy && !c.cudaweb && !c.jsPort) return { available: false, reason: '尚未提供：伺服器回報' + t.label + '的訓練路由沒有任何後端接上。' };
   return { available: true, reason: null };
 }
-// 畫圖可用的後端（依能力）：cudaweb（顯示卡）、cpu-py（處理器）
-function drawBackends(caps) { const c = (caps && caps.diffusion) || {}; const out = []; if (c.cudaweb) out.push('cudaweb'); if (c.cpuPy) out.push('cpu-py'); return out; }
-// 畫圖的內建小範例：8 張合成灰階圖樣（種子 1 到 8）。灰階公式與 diffusion_core.synthGray 相同（測試對拍），讓畫面不必另外載入擴散核心就能預覽。
+// 畫圖可用的後端（依能力）：js-port（JS 移植版，處理器）、cpu-py（Python 呼叫 diffusers，處理器）；cudaweb（顯示卡）只有伺服器回報可用才列（WGSL 版未完成時不列）
+function drawBackends(caps) { const c = (caps && caps.diffusion) || {}; const out = []; if (c.jsPort) out.push('js-port'); if (c.cpuPy) out.push('cpu-py'); if (c.cudaweb) out.push('cudaweb'); return out; }
+// 畫圖的內建小範例：8 張合成灰階圖樣（種子 1 到 8）。灰階公式與 core/diffusion_port_core.js 的 synthGray 相同（測試對拍），讓畫面不必另外載入擴散核心就能預覽。
 function drawSampleSeeds() { return [1, 2, 3, 4, 5, 6, 7, 8]; }
 function synthGray(seed, H, W) { const out = new Array(H * W); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) out[y * W + x] = ((7 * y + 13 * x + 31 * seed) % 255) / 255 - 0.5; return out; }
 // 畫圖的內建圖文範例：6 種純色各配一句描述（彩色 8×8×3，值 -0.5 到 0.5，通道相鄰）。真的資料，使用者不用準備就能看到「依文字畫」。
@@ -271,7 +271,7 @@ function planGuided(sel) {
 // 第四步的一行摘要。machine：{ gpu: true|false|null }，沒有量過就不寫時間數字
 function summaryLine(p, machine) {
   if (!p || !p.ok) return '';
-  const parts = [p.topic.label + (p.topic.id === 'lm' ? '（' + p.formatLabel + '）' : ''), '後端 ' + (p.backend === 'cudaweb' ? '顯示卡運算' : p.backend === 'cpu-py' ? '處理器' : p.backend), '訓練 ' + p.train.steps + ' 步'];
+  const parts = [p.topic.label + (p.topic.id === 'lm' ? '（' + p.formatLabel + '）' : ''), '後端 ' + (p.backend === 'cudaweb' ? '顯示卡運算' : p.backend === 'cpu-py' ? '處理器（Python，diffusers）' : p.backend === 'js-port' ? '處理器（JS 移植版）' : p.backend), '訓練 ' + p.train.steps + ' 步'];
   const g = machine && machine.gpu;
   parts.push(g === true ? '這台偵測到 GPU' : g === false ? '這台沒有偵測到 GPU，會很慢或無法開始' : '這台是否有 GPU：還沒確認');
   return parts.join('；');

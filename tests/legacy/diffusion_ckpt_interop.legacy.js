@@ -8,7 +8,7 @@ const path = require('path');
 const cp = require('child_process');
 const ROOT = path.resolve(__dirname, '..', '..');
 const CK = require(path.join(ROOT, 'core', 'checkpoint_core.js'));
-const DCo = require(path.join(ROOT, 'core', 'diffusion_core.js'));
+const DCo = require(path.join(ROOT, 'legacy', 'core', 'diffusion_core.js'));
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra) => { if (cond) { pass++; console.log('通過：' + name); } else { fail++; console.log('失敗：' + name, extra === undefined ? '' : JSON.stringify(extra).slice(0, 300)); } };
@@ -27,7 +27,7 @@ const job = { cfg: CFG, lr: 0.01, opt: 'adam', items: [], init, dtype: 'float32'
   src: { H: 16, W: 16, C: 3, patch: 2, T: 100, dataJsonl: data, seeds: null, textCond: true, drop: 0.15, steps: 3, schedule: null, lr: 0.01 } };
 const jf = path.join(tmp, 'job.json');
 fs.writeFileSync(jf, JSON.stringify(job));
-const r = cp.spawnSync('python', [path.join(ROOT, 'python', 'diffusion_cpu.py'), '--job', jf], { encoding: 'utf8', env: Object.assign({}, process.env, { PYTHONIOENCODING: 'utf-8' }), maxBuffer: 1 << 26 });
+const r = cp.spawnSync('python', [path.join(ROOT, 'legacy', 'python', 'diffusion_cpu.py'), '--job', jf], { encoding: 'utf8', env: Object.assign({}, process.env, { PYTHONIOENCODING: 'utf-8' }), maxBuffer: 1 << 26 });
 check('python 子行程成功', r.status === 0, (r.stderr || '').slice(-300));
 
 const finDir = path.join(ckptDir, 'fin_00000003');

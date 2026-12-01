@@ -4,8 +4,8 @@
 // 兩個案例：有條件（詞元＝「紅色」的位元組）、空條件（詞元空）。比較：損失、嵌入表 Emb、條件投影 Wc、Wt、Wpe、Wout、各區塊權重，共 5＋2＋2×9 個。
 // 門檻：相對最大絕對誤差（誤差 ÷ 該梯度的最大絕對值）≤ 2e-4（f32 裝置對 f64 參考）；損失相對誤差 ≤ 2e-5。數字附在輸出（在這台）。
 const fs = require('fs'), os = require('os'), path = require('path'), cp = require('child_process');
-const DCo = require('../../core/diffusion_core.js');
-const DDv = require('../../training/dit_device.js');
+const DCo = require('../../legacy/core/diffusion_core.js');
+const DDv = require('../../legacy/training/dit_device.js');
 const NN = require('js-gpgpu/ops/nn_ops.js');
 const FPS = require('../../training/full_param_step_device.js');
 const { fakeNavigator } = require('../support/gpu_fakes.js');
@@ -25,7 +25,7 @@ const pick = (() => { for (const c of [['python', []], ['py', ['-3']]]) { try { 
   for (const [label, tok] of [['有條件（紅色）', DCo.encodeText('紅色', 24)], ['空條件', []]]) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fa-dpar-')), jp = path.join(dir, 'job.json');
     fs.writeFileSync(jp, JSON.stringify({ cfg, lr: 0.01, opt: 'sgd', items: [{ t, xt, eps: epsA, tok }], init, dtype: 'float64', T: 100 }));
-    const out = cp.execFileSync(pick[0], pick[1].concat([path.join(__dirname, '..', '..', 'python', 'diffusion_cpu.py'), '--job', jp]), { encoding: 'utf8', maxBuffer: 1 << 28 });
+    const out = cp.execFileSync(pick[0], pick[1].concat([path.join(__dirname, '..', '..', 'legacy', 'python', 'diffusion_cpu.py'), '--job', jp]), { encoding: 'utf8', maxBuffer: 1 << 28 });
     const rec = out.split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.step === 1);
     const P = DDv.hostParams(init, cfg);
     const r = await DDv.ditStepDevice({ nn: NN, device: g.dev, cfg, P, xt, eps: epsA, t, lr: 0, extend: FPS.extend, tok, noUpdate: true });
