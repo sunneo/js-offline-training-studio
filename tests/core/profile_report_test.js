@@ -131,5 +131,24 @@ check('混合資料夾：一次輸入多種格式，不會互相干擾', () => {
     assert.ok(r.kinds.image === 4 && r.kinds.audio === 2 && r.kinds.code >= 2, JSON.stringify(r.kinds));
 });
 
+check('混合資料夾：標籤只看一個檔案（最大的有標籤檔），不把不同檔案的欄位混在一起', () => {
+    const r = build(load('.'));
+    assert.strictEqual(r.labels.file, 'cls_imbalanced.jsonl', String(r.labels.file));
+    assert.strictEqual(r.labels.imbalance, 9);
+    assert.ok(!r.labels.classes.some((c) => c.value === '（空）'));
+});
+check('圖片尺寸：瀏覽器給的 width／height 也認得（尺寸分布不是 0）', () => {
+    const files = load('captions').map((x) => (x.w ? Object.assign({}, x, { width: x.w, height: x.h, w: undefined, h: undefined }) : x));
+    const r = build(files);
+    assert.strictEqual(r.images.buckets['≤64'], 4);
+    assert.ok(r.images.sideQuantiles.p50 > 0);
+});
+check('抽樣的估計：依宣告大小換算成整檔，接近整檔的估計', () => {
+    const full = build(load('cls_imbalanced.jsonl'));
+    const part = build(load('cls_imbalanced.jsonl', { head: 300 }));
+    const ratio = part.estimate.tokens / full.estimate.tokens;
+    assert.ok(ratio > 0.6 && ratio < 1.4, 'ratio ' + ratio);
+});
+
 console.log('\n' + (pass + fail) + ' 項：' + pass + ' 通過，' + fail + ' 失敗');
 process.exit(fail ? 1 : 0);

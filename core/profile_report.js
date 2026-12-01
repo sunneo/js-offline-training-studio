@@ -119,6 +119,11 @@ const PII = [
     { k: 'card', re: /\b\d{13,16}\b/g, label: '疑似卡號（13 到 16 位數字）' },
 ];
 
+// UTF-8 位元組數（估算用）
+function utf8Len(s) { let n = 0; for (const ch of s) { const c = ch.codePointAt(0); n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; } return n; }
+// 抽樣的檔案：宣告大小 ÷ 已讀到的位元組數；沒有抽樣就是 1
+function sampleScale(inputs) { let decl = 0, read = 0; inputs.forEach((e) => { if (e.sampled && e.readBytes) { decl += e.size; read += e.readBytes; } }); return read ? decl / read : 1; }
+
 // 主要報告：files 是檔案物件陣列；opts 可給 { epochs, tokensPerSec }（估計用的假設，預設值寫在報告裡）
 function build(files, opts) {
     const o = opts || {};
@@ -130,7 +135,7 @@ function build(files, opts) {
     for (const f of (files || [])) {
         const kind = kindOf(f.name);
         report.kinds[kind] = (report.kinds[kind] || 0) + 1;
-        const entry = { name: f.name, kind: kind, size: f.size || 0, sampled: !!f.sampled, lines: 0, records: 0, bad: [], empty: 0 };
+        const entry = { name: f.name, kind: kind, size: f.size || 0, sampled: !!f.sampled, lines: 0, records: 0, bad: [], empty: 0, readBytes: f.sampled ? utf8Len(String(f.text || '')) : 0 };
         if (f.sampled) { sampledAny = true; }
         if (kind === 'jsonl' || kind === 'json' || kind === 'csv' || kind === 'tsv' || kind === 'txt') {
             const p = parseTextFile(f, kind, report);
@@ -142,7 +147,7 @@ function build(files, opts) {
             const n = String(f.text || '').split('\n').length;
             codes.push({ name: f.name, lang: CODE_LANG[extOf(f.name)], lines: n }); entry.lines = n;
         } else if (kind === 'image') {
-            images.push({ name: f.name, w: f.w || 0, h: f.h || 0, size: f.size || 0 });
+            images.push({ name: f.name, w: f.w || f.width || 0, h: f.h || f.height || 0, size: f.size || 0 });
         } else if (kind === 'audio') {
             audios.push({ name: f.name, size: f.size || 0 });
         }
@@ -154,8 +159,8 @@ function build(files, opts) {
     const texts = recs.map((r) => mainText(r.obj));
     const lens = texts.map((t) => t.length);
     const emptyRec = texts.filter((t) => !t.trim()).length;
-    const seen = new Map(); let dup = 0; const dupLines = [];
-    recs.forEach((r, i) => { const key = texts[i]; if (seen.has(key)) { dup++; if (dupLines.length < MAX_LIST) dupLines.push(r.line); } else seen.set(key, r.line); });
+    const seen = {}; let dup = 0; const dupLines = [];
+    recs.forEach((r, i) => { const key = r.src + ' ' + texts[i]; if (seen[key] !== undefined) { dup++; if (dupLines.length < MAX_LIST) dupLines.push(r.src + ' 第 ' + r.line + ' 行'); } else seen[key] = r.line; });
     const fieldMap = {}; const keySets = new Set();
     recs.forEach((r) => { const ks = Object.keys(r.obj).sort().join('|'); keySets.add(ks); Object.keys(r.obj).forEach((k) => { const f = fieldMap[k] || (fieldMap[k] = { name: k, types: new Set(), nulls: 0, n: 0 }); const v = r.obj[k]; f.n++; f.types.add(v === null ? 'null' : Array.isArray(v) ? 'list' : typeof v); if (v === null || v === '') f.nulls++; }); });
     const fields = Object.keys(fieldMap).map((k) => { const f = fieldMap[k]; return { name: k, types: Array.from(f.types).sort(), nullRatio: pct(f.nulls, N), presentRatio: pct(f.n, N) }; });
@@ -163,13 +168,16 @@ function build(files, opts) {
     let cjkChars = lang.cjk, otherChars = 0; texts.forEach((t) => { otherChars += t.length; }); otherChars = Math.max(0, otherChars - cjkChars);
 
     // 標籤
-    let labelField = null; for (const k of LABEL_KEYS) { const f = fieldMap[k]; if (f && f.n >= N * 0.8 && N) { labelField = k; break; } }
+    const bySrc = {}; recs.forEach((r) => { (bySrc[r.src] = bySrc[r.src] || []).push(r); });
+    let primary = null; Object.keys(bySrc).forEach((src) => { const rs = bySrc[src]; const hasLab = LABEL_KEYS.some((k) => rs.filter((r) => r.obj[k] !== undefined).length >= rs.length * 0.8); if (hasLab && (!primary || rs.length > bySrc[primary].length)) primary = src; });
+    const labelRecs = primary ? bySrc[primary] : [];
+    let labelField = null; for (const k of LABEL_KEYS) { if (primary && labelRecs.filter((r) => r.obj[k] !== undefined).length >= labelRecs.length * 0.8) { labelField = k; break; } }
     let labels = null;
     if (labelField) {
-        const dist = {}; recs.forEach((r) => { const v = r.obj[labelField]; const key = v == null || v === '' ? '（空）' : String(v); dist[key] = (dist[key] || 0) + 1; });
-        const counts = Object.keys(dist).map((k) => ({ value: k, count: dist[k], ratio: pct(dist[k], N) })).sort((a, b) => b.count - a.count);
+        const dist = {}; labelRecs.forEach((r) => { const v = r.obj[labelField]; const key = v == null || v === '' ? '（空）' : String(v); dist[key] = (dist[key] || 0) + 1; });
+        const counts = Object.keys(dist).map((k) => ({ value: k, count: dist[k], ratio: pct(dist[k], labelRecs.length) })).sort((a, b) => b.count - a.count);
         const mx = counts[0] ? counts[0].count : 0, mn = counts.length ? counts[counts.length - 1].count : 0;
-        labels = { field: labelField, classes: counts, imbalance: counts.length >= 2 && mn > 0 ? Math.round((mx / mn) * 10) / 10 : (counts.length >= 2 ? Infinity : 0) };
+        labels = { field: labelField, file: primary, classes: counts, imbalance: counts.length >= 2 && mn > 0 ? Math.round((mx / mn) * 10) / 10 : (counts.length >= 2 ? Infinity : 0) };
     }
 
     // 圖像與說明檔的配對
@@ -222,7 +230,8 @@ function build(files, opts) {
 
     // 預估：粗估，只給量級（詞元數用字元數換算；訓練時間假設見 epochs、tokensPerSec）
     const totalChars = lens.reduce((s, x) => s + x, 0);
-    const tokens = Math.round(cjkChars * 1.0 + Math.max(0, totalChars - cjkChars) / 4);
+    const scale = sampleScale(report.inputs); // 抽樣的檔案：依宣告大小換算成整檔的量
+    const tokens = Math.round((cjkChars * 1.0 + Math.max(0, totalChars - cjkChars) / 4) * scale);
     const minutes = tokens ? Math.round((tokens * epochs / tps) / 60 * 10) / 10 : 0;
     report.records = { count: N, length: quantiles(lens), emptyRatio: pct(emptyRec, N), dupCount: dup, dupRatio: pct(dup, N), fields: fields, keySets: keySets.size };
     report.labels = labels;
