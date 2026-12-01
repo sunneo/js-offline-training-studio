@@ -9,6 +9,7 @@
 """
 import argparse
 import json
+import sys
 
 import torch
 
@@ -71,3 +72,34 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+# ---------------- T2 的雜訊下限（與 T3 不同：T2 量的是預測器與解析最佳 ε* 的相對誤差，不是樣本分布）----------------
+def t2_floor(reps=200, sig=0.5, N=4, PD=4, T=100):
+    """完美預測器（直接回傳解析最佳 ε*）的 T2 統計量，於 200 組不同的評估抽樣上。
+    T2 的統計量＝Σ(ε̂−ε*)² ／ Σ(ε*)²（10 個時間步的平均），ε* 由 x_t 與 t 解析給出。"""
+    ab = torch.cumprod(1 - torch.linspace(1e-4, 0.02, T, dtype=torch.float64), dim=0).float()
+    grid = [1, 5, 10, 25, 40, 50, 60, 75, 90, 99]
+    vals = []
+    for r in range(reps):
+        g = torch.Generator().manual_seed(6 + r)
+        rels = []
+        for t in grid:
+            a, s = ab[t].sqrt(), (1 - ab[t]).sqrt()
+            eps = torch.randn(N, PD, generator=g)
+            x0 = sig * torch.randn(N, PD, generator=g)
+            xt = a * x0 + s * eps
+            V = a * a * sig * sig + s * s
+            eps_star = (s / V) * xt
+            eh = eps_star                      # 完美預測器
+            rels.append(((eh - eps_star) ** 2).sum().item() / (eps_star ** 2).sum().item())
+        vals.append(sum(rels) / len(rels))
+    vals.sort()
+    p50 = vals[len(vals) // 2]
+    p95 = vals[int(0.95 * (len(vals) - 1))]
+    return {"reps": reps, "p50": p50, "p95": p95, "max": vals[-1], "threshold": 0.05}
+
+
+if __name__ == "__main__" and "--t2" in sys.argv:
+    r = t2_floor()
+    print(f"T2 floor p50/p95 = {r['p50']:.6f} / {r['p95']:.6f}（完美預測器，200 組抽樣；門檻 0.05）")
