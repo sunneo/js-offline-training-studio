@@ -768,7 +768,7 @@ function guidedEntryPanel(){
   function summaryBar(){
     var wrap=h('div',{'class':'gd-sum'});var tp=S.topic&&G.TOPICS.filter(function(t){return t.id===S.topic})[0];
     if(S.step>1&&tp)wrap.appendChild(h('span',{'class':'badge',text:'主題：'+tp.label}));
-    if(S.step>2&&S.topic==='draw'){var pd=plan();wrap.appendChild(h('span',{'class':'badge',text:'方向：畫圖，'+(pd.backend==='cudaweb'?'顯示卡':'處理器')+'，'+pd.draw.steps+' 步'}))}
+    if(S.step>2&&S.topic==='draw'){var pd=plan();wrap.appendChild(h('span',{'class':'badge',text:'方向：畫圖，'+(pd.backend==='cudaweb'?'顯示卡':pd.backend==='cpu-py'?'處理器（Python，diffusers）':'處理器（JS 移植版）')+'，'+pd.draw.steps+' 步'}))}
     if(S.step>2&&S.topic==='lm'){var p=plan();wrap.appendChild(h('span',{'class':'badge',text:'方向：'+p.formatLabel+(S.moe?'＋專家混合':'')+(S.method!=='sft'?'＋'+G.METHODS.filter(function(m){return m.id===S.method})[0].label:'')}))}
     if(S.step>3)wrap.appendChild(h('span',{'class':'badge',text:'資料：'+dataCount().count+(S.topic==='draw'?' 張':' 筆')}));
     return wrap}
@@ -813,9 +813,10 @@ function guidedEntryPanel(){
   function step2draw(){
     var p=plan(),wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'怎麼訓練？'}));
     wrap.appendChild(h('div',{'class':'gd-note',text:p.notes[0]}));
+    wrap.appendChild(h('div',{'class':'gd-note',id:'gdEngine',text:'目前引擎：'+((S.caps&&S.caps.diffusion&&S.caps.diffusion.engine)||'PixArtTransformer2DModel（移植自 diffusers v0.35.2）')+'；裝置：'+(p.backend==='cpu-py'?'處理器（Python／torch）':p.backend==='cudaweb'?'顯示卡':'處理器（JS，Float64）')+'；顯示卡版尚未完成'}));
     if(!p.draw.textCond)wrap.appendChild(h('div',{'class':'warn',text:'這個伺服器沒有回報文字條件的能力，所以這次只能畫不依文字的圖。'}));
     var cards=h('div',{'class':'gd-cards',role:'radiogroup','aria-label':'運算後端'});
-    [['cudaweb','顯示卡（cudaweb）','用這台的顯示卡算，比較快'],['cpu-py','處理器（cpu-py）','用 Python 與處理器算，不需要顯示卡']].forEach(function(b){
+    [['js-port','處理器（JS 移植版）','移植自 diffusers 的 PixArt，在這個程式裡用處理器算，不需要 Python'],['cpu-py','處理器（Python，diffusers）','用 Python 呼叫 diffusers 原樣的程式（需要 torch），通常比較快，可存檢查點與續訓'],['cudaweb','顯示卡（cudaweb）','顯示卡（WGSL）版還沒完成移植，目前不提供']].forEach(function(b){
       var on=p.backends.indexOf(b[0])>=0,chk=p.backend===b[0];
       var rb=h('input',{type:'radio',name:'gdBk','data-backend':b[0],disabled:!on,onchange:function(){S.dbk=b[0];draw()}});rb.checked=chk;
       cards.appendChild(h('label',{'class':'gd-card'+(chk?' sel':'')+(on?'':' off')},[h('span',{'class':'t'},[rb,b[1]]),h('span',{'class':'d',text:on?b[2]:'伺服器回報這個後端目前不能用'})]))});
@@ -862,7 +863,7 @@ function guidedEntryPanel(){
   function drawStatusText(s){
     if(!s||s.ok===false)return (s&&s.error)||'讀取失敗';
     var rs=s.records||[],cnt=s.count||rs.length,pick=rs.length<=3?rs:[rs[0],rs[1],rs[rs.length-1]];
-    return '狀態：'+(s.state||'未知')+'；已記錄 '+cnt+' 步'+(rs.length?'；'+pick.map(function(r,i){return (i===2&&rs.length>3?'…，':'')+'第 '+r.step+' 步損失 '+Number(r.loss).toFixed(4)}).join('，'):'')+(s.error?'；錯誤：'+s.error:'')}
+    return '狀態：'+(s.state||'未知')+'；已記錄 '+cnt+' 步'+(rs.length?'；'+pick.map(function(r,i){return (i===2&&rs.length>3?'…，':'')+'第 '+r.step+' 步損失 '+Number(r.loss).toFixed(4)}).join('，'):'')+(s.engine?'；引擎：'+s.engine+'；裝置：'+(s.device||''):'')+(s.error?'；錯誤：'+s.error:'')}
   function step4draw(){
     var p=plan(),wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'確認後開始'}));
     var dd=drawData(),useText=p.draw.textCond&&dd.withText>0;
@@ -924,12 +925,12 @@ function guidedEntryPanel(){
       var nmv=S.name.trim()||('guided_draw_'+Date.now().toString(36));
       var body={name:nmv,backend:p.backend,steps:(dd2.kind==='shapes'?(S.dsteps||8000):p.draw.steps),sampleK:p.draw.sampleK,guidance:S.guide,images:dd2.images};
       if(resumeOpt){body.resumeFrom=resumeOpt.dir;body.more=resumeOpt.more;body.steps=resumeOpt.more}
-      // 形狀組：16×16、小模型（每區塊加條件、餘弦學習率、嵌入與條件投影初始縮放）——照 scripts/eval 的凍結設定
-      if(dd2.kind==='shapes'){body.size=16;body.model={d:32,F:64,heads:2,L:2,patch:1,cEvery:true};body.schedule='cos';body.initScale={Emb:10,Wc:5}}
+      // 形狀組：16×16、PixArt（d64、4 頭、4 區塊、patch 2）、餘弦學習率
+      if(dd2.kind==='shapes'){body.size=16;body.model={d:64,heads:4,L:4,patch:2};body.schedule='cos'}
       if(p.draw.textCond&&dd2.withText>0)body.texts=dd2.texts;
       var r=await api('POST','/api/diffusion/start',body);
       if(r.ok===false){msg.textContent=r.error||'開始失敗';startBtn.disabled=false;return}
-      msg.textContent='已開始（後端：'+r.backend+'；步數 '+body.steps+'；圖 '+dd2.n+' 張；'+(r.textCond?'依文字訓練':'不依文字')+'）';S.run={last:null,wall:null};
+      msg.textContent='已開始（後端：'+r.backend+(r.engine?'，引擎：'+r.engine:'')+'；步數 '+body.steps+'；圖 '+dd2.n+' 張；'+(r.textCond?'依文字訓練':'不依文字')+'）';S.run={last:null,wall:null};
       for(;;){await new Promise(function(res){setTimeout(res,500)});if(tok!==S.pollTok)return;
         var s=await api('GET','/api/diffusion/status');S.run.last=s;var fin=s&&s.ok!==false&&s.state!=='running';if(fin)S.run.wall=Date.now()-t0;
         if(tok===S.pollTok&&stat.isConnected)show(s,fin?S.run.wall:null);
@@ -1022,6 +1023,8 @@ function guidedEntryPanel(){
     return svg}
   /* 引導入口的訓練：開始時間與總步數（算預估剩餘時間用；依已完成的步數與已花的時間推算，會隨速度變動） */
   var GRUN=null;
+  /* 上一次的訓練設定（一鍵續訓用：同樣的內容加上 resume:true，名稱不變，從檢查點接著跑） */
+  var GLAST=null;
   function etaText(s,rs){
     if(!GRUN||!GRUN.total||s.state!=='running'||!rs.length)return '';
     var last=Number(rs[rs.length-1].step)||0;if(last<=0)return '';
@@ -1057,14 +1060,38 @@ function guidedEntryPanel(){
       if(p.startBlocked){msg.textContent=p.startBlocked;return}
       var dv=G.validateJsonl(S.text,p.format);if(!dv.count||dv.errors.length){msg.textContent='資料還沒準備好，請回上一步檢查';return}
       var tok=++S.pollTok,t0=Date.now();startBtn.disabled=true;msg.textContent='送出中…';
-      var nmv=S.name.trim()||('guided_'+p.format+'_'+Date.now().toString(36));GRUN={t0:Date.now(),total:Number(S.steps||p.train.steps)||0};var r=await api('POST','/api/llmfull/start',{name:nmv,backend:p.backend,steps:S.steps||p.train.steps,trainText:S.text,moe:(p.moe&&p.routeWired)?p.moe:undefined,coop:{enabled:false,batch:4}});
+      var nmv=S.name.trim()||('guided_'+p.format+'_'+Date.now().toString(36));var body={name:nmv,backend:p.backend,steps:S.steps||p.train.steps,trainText:S.text,moe:(p.moe&&p.routeWired)?p.moe:undefined,coop:{enabled:false,batch:4}};GRUN={t0:Date.now(),total:Number(S.steps||p.train.steps)||0};GLAST={body:body,format:p.format};var r=await api('POST','/api/llmfull/start',body);
       if(r.ok===false){msg.textContent=r.error||'開始失敗';startBtn.disabled=false;return}
       msg.textContent='已開始（後端：'+r.backend+'；格式：'+p.formatLabel+'；步數 '+(S.steps||p.train.steps)+(p.routeWired===false?'；專家混合尚未接上訓練路由，這次是一般模型':'')+'）';
-      S.run={last:null,wall:null};
+      S.run={last:null,wall:null};watch(tok,t0)}
+    /* 讀狀態直到結束（開始與續訓共用） */
+    async function watch(tok,t0){
       for(;;){await new Promise(function(res){setTimeout(res,500)});if(tok!==S.pollTok)return;
         var s=await api('GET','/api/llmfull/status');S.run.last=s;var fin=s&&s.ok!==false&&s.state!=='running';if(fin)S.run.wall=Date.now()-t0;
         if(tok===S.pollTok&&stat.isConnected)show(s,fin?S.run.wall:null);
-        if(fin||!s||s.ok===false){startBtn.disabled=false;return}}}
+        if(fin||!s||s.ok===false){startBtn.disabled=false;afterRun(s);return}}}
+    /* 訓練結束：說明結果、怎麼用、一鍵續訓（只在結束後出現；重新整理後就不會留著） */
+    function afterRun(s){
+      var old=out.querySelector('#gdAfter');if(old&&old.parentNode)old.parentNode.removeChild(old);
+      if(!s||s.ok===false||s.state==='running'||!GLAST)return;
+      var nm=GLAST.body.name,box=h('div',{id:'gdAfter','class':'card'});
+      box.appendChild(h('b',{text:s.state==='done'?'訓練完成：'+nm:'訓練沒有完成（'+(s.error||'原因見上方狀態')+'）'}));
+      box.appendChild(h('div',{'class':'gd-note',text:usageText(s,nm)}));
+      box.appendChild(h('button',{type:'button',id:'gdResume',text:'一鍵續訓（接著上次的進度，再跑 '+GLAST.body.steps+' 步）',onclick:resumeRun}));
+      out.appendChild(box);
+    }
+    function usageText(s,nm){
+      if(!s.ckpt)return '怎麼用：這次沒有存下可以續訓的檢查點（名稱「'+nm+'」）。下一步：按「開始訓練」重新跑一次。';
+      return '怎麼用：這次的結果是名稱「'+nm+'」的全參數模型，檢查點已存好。目前引導入口還不能直接試用或匯出它；要接著訓練，按「一鍵續訓」（從上次的檢查點接著跑，不會從頭來）。';
+    }
+    /* 一鍵續訓：同樣的設定，加上 resume:true，名稱不變。預估時間暫不顯示（續訓的步數編號與開始時不同） */
+    async function resumeRun(){
+      if(!GLAST){msg.textContent='找不到上一次的設定，請重新開始';return}
+      var tok=++S.pollTok,t0=Date.now();startBtn.disabled=true;GRUN=null;msg.textContent='續訓送出中…';
+      var r=await api('POST','/api/llmfull/start',Object.assign({},GLAST.body,{resume:true}));
+      if(r.ok===false){msg.textContent='續訓沒有開始：'+(r.error||'原因不明')+'。下一步：看上方狀態；沒有檢查點時請重新開始。';startBtn.disabled=false;return}
+      msg.textContent='已續訓（接著上次的進度，再跑 '+GLAST.body.steps+' 步）';
+      S.run={last:null,wall:null};watch(tok,t0)}
     return wrap}
 
   function draw(){

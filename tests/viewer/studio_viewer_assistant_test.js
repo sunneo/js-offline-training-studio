@@ -33,6 +33,8 @@ check('引導入口既有的步驟與按鈕文字沒有改（主題、方向、�
 check('貼路徑：輸入框與「讀取這個資料夾」按鈕，讀到的檔案走跟選檔案一樣的路徑；沒有 FaGuideScan 時說明改用選資料夾', /id:'gdAIPath'/.test(block) && /function readPath\(\)/.test(block) && /window\.FaGuideScan\(p\)/.test(block) && /readFiles\(files\)/.test(block) && /改按「選資料夾」/.test(block));
 check('一鍵續訓之前的進度：引導入口的狀態文字會算預估剩餘時間（只在執行中、有步數時）', /var GRUN=null/.test(T) && /function etaText\(s,rs\)/.test(T) && /state!=='running'/.test(T) && /GRUN=\{t0:Date\.now\(\)/.test(T));
 check('錯誤訊息：三次都是同樣的失敗只說一次（不重複三行）', /AI 三次都失敗/.test(block) && /tr\.every\(function\(t\)/.test(block));
+check('一鍵續訓：同樣的設定加上 resume:true、名稱不變；結束後才出現（gdResume）；續訓時不顯示舊的預估時間', /function resumeRun\(\)/.test(T) && /Object\.assign\(\{\},GLAST\.body,\{resume:true\}\)/.test(T) && /id:'gdResume'/.test(T) && /GRUN=null;msg\.textContent='續訓送出中/.test(T));
+check('訓練後指引：結束後說明結果與怎麼用，不假裝能試用或匯出（只說目前還不能）；開始與續訓共用同一個狀態迴圈', /function usageText\(s,nm\)/.test(T) && /目前引導入口還不能直接試用或匯出它/.test(T) && /async function watch\(tok,t0\)/.test(T) && /afterRun\(s\);return/.test(T));
 check('助理文字不把 AI 之外的英文縮寫夾進中文句（說明句）', !/說明[^'\n]*\bLLM\b/.test(block));
 
 // 每一段行內腳本都要能編譯（只編譯、不執行）
