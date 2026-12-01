@@ -1255,7 +1255,10 @@ function assistantPanel(){
       else{prev.style.display='none';askAI=fn}
       var r=await CA.assistantTurn(Object.assign(args,{askAI:askAI}));
       AI.fresh=false;AI.state=r.state;
-      (r.tried||[]).forEach(function(t){say('AI 第 '+t.attempt+' 次：'+t.status+(t.reason?'（'+t.reason+'）':'')+(t.letter?'，選 '+t.letter:''))});
+      /* 三次都是同樣的失敗（例如離線模型還沒下載）只說一次，不重複三行 */
+      var tr=r.tried||[];
+      if(tr.length>1&&tr.every(function(t){return t.status===tr[0].status&&t.reason===tr[0].reason&&!t.letter}))say('AI 三次都失敗：'+tr[0].status+'（'+(tr[0].reason||'原因不明')+'）');
+      else tr.forEach(function(t){say('AI 第 '+t.attempt+' 次：'+t.status+(t.reason?'（'+t.reason+'）':'')+(t.letter?'，選 '+t.letter:''))});
       say(r.message);
       if(r.missing)say('缺：'+r.missing);
       if(r.apply){if(typeof window.FaGuidedApply==='function')window.FaGuidedApply(r.apply.sel);AI.state=null;say('引導入口已選好，請接著選資料並按開始。')}

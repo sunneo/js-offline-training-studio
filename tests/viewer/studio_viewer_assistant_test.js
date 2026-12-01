@@ -32,6 +32,7 @@ check('引導入口有填表單的入口 window.FaGuidedApply 與取能力的 wi
 check('引導入口既有的步驟與按鈕文字沒有改（主題、方向、資料、開始）', /\{n:1,t:'主題'\},\{n:2,t:'方向'\},\{n:3,t:'資料'\},\{n:4,t:'開始'\}/.test(T));
 check('貼路徑：輸入框與「讀取這個資料夾」按鈕，讀到的檔案走跟選檔案一樣的路徑；沒有 FaGuideScan 時說明改用選資料夾', /id:'gdAIPath'/.test(block) && /function readPath\(\)/.test(block) && /window\.FaGuideScan\(p\)/.test(block) && /readFiles\(files\)/.test(block) && /改按「選資料夾」/.test(block));
 check('一鍵續訓之前的進度：引導入口的狀態文字會算預估剩餘時間（只在執行中、有步數時）', /var GRUN=null/.test(T) && /function etaText\(s,rs\)/.test(T) && /state!=='running'/.test(T) && /GRUN=\{t0:Date\.now\(\)/.test(T));
+check('錯誤訊息：三次都是同樣的失敗只說一次（不重複三行）', /AI 三次都失敗/.test(block) && /tr\.every\(function\(t\)/.test(block));
 check('助理文字不把 AI 之外的英文縮寫夾進中文句（說明句）', !/說明[^'\n]*\bLLM\b/.test(block));
 
 // 每一段行內腳本都要能編譯（只編譯、不執行）
