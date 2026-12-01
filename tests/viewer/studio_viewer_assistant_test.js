@@ -35,7 +35,8 @@ check('一鍵續訓之前的進度：引導入口的狀態文字會算預估剩�
 check('錯誤訊息：三次都是同樣的失敗只說一次（不重複三行）', /AI 三次都失敗/.test(block) && /tr\.every\(function\(t\)/.test(block));
 check('一鍵續訓：同樣的設定加上 resume:true、名稱不變；結束後才出現（gdResume）；續訓時不顯示舊的預估時間', /function resumeRun\(\)/.test(T) && /Object\.assign\(\{\},GLAST\.body,\{resume:true\}\)/.test(T) && /id:'gdResume'/.test(T) && /GRUN=null;msg\.textContent='續訓送出中/.test(T));
 check('訓練後指引：結束後說明結果與怎麼用，不假裝能試用或匯出（只說目前還不能）；開始與續訓共用同一個狀態迴圈', /function usageText\(s,nm\)/.test(T) && /目前引導入口還不能直接試用或匯出它/.test(T) && /async function watch\(tok,t0\)/.test(T) && /afterRun\(s\);return/.test(T));
-check('訓練日誌：虛擬列表（固定行高、只渲染可見範圍＋緩衝、requestAnimationFrame 節流、往上捲暫停並有「回到最新」）；摘要列固定在上方；舊的整頁列出只留在匯出', /function LogView\(height\)/.test(T) && /requestAnimationFrame\(flush\)/.test(T) && /回到最新/.test(T) && /ROW=18,BUF=12/.test(T) && /stat\.style\.cssText='position:sticky;top:0/.test(T) && /匯出日誌（下載）/.test(T) && /window\.FaLogView=LogView/.test(T) && /最多畫 300 點/.test(T));
+check('訓練日誌：虛擬列表（固定行高、只渲染可見範圍＋緩衝、requestAnimationFrame 節流、往上捲暫停並有「回到最新」）；摘要列固定在上方；舊的整頁列出只留在匯出', /function LogView\(height\)/.test(T) && /requestAnimationFrame\(flush\)/.test(T) && /回到最新/.test(T) && /ROW=18,BUF=12/.test(T) && /stat\.style\.cssText='position:sticky;top:0/.test(T) && /匯出日誌（下載）/.test(T) && /window\.FaLogView=LogView/.test(T) && /window\.FaLastTrainView=\{/.test(T));
+check('損失圖：canvas 依像素欄取 min／max（成本只跟解析度有關）；ResizeObserver＋devicePixelRatio；同位置增量重畫（dirty 範圍）；y 範圍改變才整張重畫；多張圖共用 rAF；懸停用像素欄反查', /function LossPlot\(height\)/.test(T) && /new ResizeObserver/.test(T) && /devicePixelRatio/.test(T) && /function drawRange\(lo,hi\)/.test(T) && /if\(nmin!==yMin\|\|nmax!==yMax\)/.test(T) && /function plotSchedule\(p\)/.test(T) && /Math\.floor\(\(e\.clientX-r\.left-PAD\)\/colPx\(\)\)/.test(T) && /contain:layout paint size/.test(T));
 check('助理文字不把 AI 之外的英文縮寫夾進中文句（說明句）', !/說明[^'\n]*\bLLM\b/.test(block));
 
 // 每一段行內腳本都要能編譯（只編譯、不執行）
