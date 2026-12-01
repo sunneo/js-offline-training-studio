@@ -1,0 +1,173 @@
+{
+ "versions": {
+  "diffusers": "0.35.2",
+  "torch": "2.9.1+cpu",
+  "python": "3.13.14",
+  "platform": "Windows-11-10.0.26300-SP0"
+ },
+ "layers": 1,
+ "seed": 0,
+ "config": {
+  "num_attention_heads": 4,
+  "attention_head_dim": 16,
+  "in_channels": 3,
+  "out_channels": 3,
+  "cross_attention_dim": 64,
+  "caption_channels": 64,
+  "sample_size": 16,
+  "patch_size": 2,
+  "norm_type": "ada_norm_single",
+  "norm_elementwise_affine": false,
+  "norm_eps": 1e-06,
+  "activation_fn": "gelu-approximate",
+  "attention_bias": true,
+  "use_additional_conditions": false,
+  "vocab": 13,
+  "null_token": 12,
+  "T": 1000,
+  "ddim_steps_fixture": 5,
+  "ema_decay": 0.999
+ },
+ "note": "fixture 用 layers＝1；訓練配方為 layers＝4。權重全部為 float32 精度。",
+ "tolerances": {
+  "forward": "max abs 1e-4",
+  "loss": "rel 1e-5",
+  "grad": "max abs 1e-4",
+  "ddim_step": "max abs 1e-4"
+ },
+ "params": {
+  "scale_shift_table": [
+   2,
+   64
+  ],
+  "pos_embed.proj.weight": [
+   64,
+   3,
+   2,
+   2
+  ],
+  "pos_embed.proj.bias": [
+   64
+  ],
+  "transformer_blocks.0.scale_shift_table": [
+   6,
+   64
+  ],
+  "transformer_blocks.0.attn1.to_q.weight": [
+   64,
+   64
+  ],
+  "transformer_blocks.0.attn1.to_q.bias": [
+   64
+  ],
+  "transformer_blocks.0.attn1.to_k.weight": [
+   64,
+   64
+  ],
+  "transformer_blocks.0.attn1.to_k.bias": [
+   64
+  ],
+  "transformer_blocks.0.attn1.to_v.weight": [
+   64,
+   64
+  ],
+  "transformer_blocks.0.attn1.to_v.bias": [
+   64
+  ],
+  "transformer_blocks.0.attn1.to_out.0.weight": [
+   64,
+   64
+  ],
+  "transformer_blocks.0.attn1.to_out.0.bias": [
+   64
+  ],
+  "transformer_blocks.0.attn2.to_q.weight": [
+   64,
+   64
+  ],
+  "transformer_blocks.0.attn2.to_q.bias": [
+   64
+  ],
+  "transformer_blocks.0.attn2.to_k.weight": [
+   64,
+   64
+  ],
+  "transformer_blocks.0.attn2.to_k.bias": [
+   64
+  ],
+  "transformer_blocks.0.attn2.to_v.weight": [
+   64,
+   64
+  ],
+  "transformer_blocks.0.attn2.to_v.bias": [
+   64
+  ],
+  "transformer_blocks.0.attn2.to_out.0.weight": [
+   64,
+   64
+  ],
+  "transformer_blocks.0.attn2.to_out.0.bias": [
+   64
+  ],
+  "transformer_blocks.0.ff.net.0.proj.weight": [
+   256,
+   64
+  ],
+  "transformer_blocks.0.ff.net.0.proj.bias": [
+   256
+  ],
+  "transformer_blocks.0.ff.net.2.weight": [
+   64,
+   256
+  ],
+  "transformer_blocks.0.ff.net.2.bias": [
+   64
+  ],
+  "proj_out.weight": [
+   12,
+   64
+  ],
+  "proj_out.bias": [
+   12
+  ],
+  "adaln_single.emb.timestep_embedder.linear_1.weight": [
+   64,
+   256
+  ],
+  "adaln_single.emb.timestep_embedder.linear_1.bias": [
+   64
+  ],
+  "adaln_single.emb.timestep_embedder.linear_2.weight": [
+   64,
+   64
+  ],
+  "adaln_single.emb.timestep_embedder.linear_2.bias": [
+   64
+  ],
+  "adaln_single.linear.weight": [
+   384,
+   64
+  ],
+  "adaln_single.linear.bias": [
+   384
+  ],
+  "caption_projection.linear_1.weight": [
+   64,
+   64
+  ],
+  "caption_projection.linear_1.bias": [
+   64
+  ],
+  "caption_projection.linear_2.weight": [
+   64,
+   64
+  ],
+  "caption_projection.linear_2.bias": [
+   64
+  ],
+  "emb.weight": [
+   13,
+   64
+  ]
+ }
+}

@@ -1,4 +1,4 @@
-# 狀態（2026-12-01）：尚未執行，fixtures（tests/fixtures/diffusion_oracle/）尚未產生；不得宣稱 oracle 已可用，直到執行並檢查輸出。
+# 狀態（2026-12-01）：已執行（diffusers 0.35.2、torch 2.9.1+cpu、Python 3.13.14，Windows 11），fixtures 在 tests/fixtures/diffusion_oracle/。檢查：fixture 的前向輸出與 vendor 模型逐元素相同（最大絕對差 0.0）。
 """移植用 oracle：固定種子下，diffusers 原樣的 PixArt 交叉注意力轉換器、DDPM 訓練與 DDIM 取樣的中間值。
 
 產物（寫到 --out-dir，預設 js-offline-training-studio/tests/fixtures/diffusion_oracle/）：

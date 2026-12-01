@@ -44,7 +44,7 @@ def load_impl(spec):
     return mod
 
 
-D = load_impl("old")
+D = None  # 由 main 依 --impl 設定；不在匯入時載入（預設 "old" 的 diffusion_cpu 已移到 legacy/，匯入時載入會失敗）
 
 # ---- 預先寫死的門檻（不得依結果調整）----
 THR_SCHED_REL = 1e-9        # T4：ᾱ 與公式的相對誤差上限
