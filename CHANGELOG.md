@@ -1,5 +1,10 @@
 # 變更記錄
 
+## 擴散「GPU 移植版」選項（2026-12-01）
+
+- 新後端 `js-gpu`（WebGPU，f32，js-gpgpu 1.10.0 的 `ops/pixart_gpu.js`）：**實驗、預設關**（不指定後端仍是 `js-port`；頁面卡片標「實驗，預設關」）。需要渲染行程的 WebGPU 裝置；沒有裝置或曾經失敗過，就照 CPU 移植版跑完並在狀態與頁面標示「GPU 失敗後永久退回」與原因；GPU 在訓練中失敗（更新階段之前）永久退回 CPU（記進偏好 `diffusionGpuBroken`，能力旗標 `jsGpu` 變 false）；更新階段才失敗則狀態不一致，直接報錯停止。檢查點與續訓沿用 v2（同一個 tr 結構，GPU 狀態本來就在主機端）。
+- 效能（誠實）：目前 GPU 版每步約 1850 ms，CPU 移植版約 6–10 ms（Intel Xe-LPG，D16／2 區塊／批次 2；見 js-gpgpu CHANGELOG 1.10.0），所以此選項只是通過對拍的功能版，不是加速。
+
 ## 擴散 JS 移植版的檢查點與續訓（2026-12-01）
 
 - js-port 後端現在可存檢查點（自動每 10%、`ckptAt`、最終 `fin_`）與續訓：檔案由主行程寫到 `diffusion-ckpt/<名稱>-js/`（`studio_diffusion_ckpt_write／read`）。v2 檢查點另帶 `exact.f64`（權重、AdamW 一階與二階矩、EMA 的 Float64 原值），所以 JS 內「2 步存檔＋續 1 步」與「一次跑 3 步」的權重、m、v、EMA 與衰減步數計數逐位相同（`tests/core/diffusion_port_core_test.js`、`tests/host/diffusion_route_test.js`）；f32 檔仍供 python 與其他後端互讀。EMA 衰減依步數計數，續訓時還原。

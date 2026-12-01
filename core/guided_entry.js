@@ -125,11 +125,11 @@ function topicState(t, caps) {
   if (!t.needsCap) return { available: t.status === 'available', reason: t.status === 'available' ? null : t.missing };
   const c = caps && caps[t.needsCap];
   if (!c) return { available: false, reason: '尚未取得伺服器的能力回報（這個版本的伺服器沒有' + t.label + '的訓練路由）。' };
-  if (!c.cpuPy && !c.cudaweb && !c.jsPort) return { available: false, reason: '尚未提供：伺服器回報' + t.label + '的訓練路由沒有任何後端接上。' };
+  if (!c.cpuPy && !c.cudaweb && !c.jsPort && !c.jsGpu) return { available: false, reason: '尚未提供：伺服器回報' + t.label + '的訓練路由沒有任何後端接上。' };
   return { available: true, reason: null };
 }
 // 畫圖可用的後端（依能力）：js-port（JS 移植版，處理器）、cpu-py（Python 呼叫 diffusers，處理器）；cudaweb（顯示卡）只有伺服器回報可用才列（WGSL 版未完成時不列）
-function drawBackends(caps) { const c = (caps && caps.diffusion) || {}; const out = []; if (c.jsPort) out.push('js-port'); if (c.cpuPy) out.push('cpu-py'); if (c.cudaweb) out.push('cudaweb'); return out; }
+function drawBackends(caps) { const c = (caps && caps.diffusion) || {}; const out = []; if (c.jsPort) out.push('js-port'); if (c.cpuPy) out.push('cpu-py'); if (c.jsGpu) out.push('js-gpu'); if (c.cudaweb) out.push('cudaweb'); return out; }
 // 畫圖的內建小範例：8 張合成灰階圖樣（種子 1 到 8）。灰階公式與 core/diffusion_port_core.js 的 synthGray 相同（測試對拍），讓畫面不必另外載入擴散核心就能預覽。
 function drawSampleSeeds() { return [1, 2, 3, 4, 5, 6, 7, 8]; }
 function synthGray(seed, H, W) { const out = new Array(H * W); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) out[y * W + x] = ((7 * y + 13 * x + 31 * seed) % 255) / 255 - 0.5; return out; }
@@ -271,7 +271,7 @@ function planGuided(sel) {
 // 第四步的一行摘要。machine：{ gpu: true|false|null }，沒有量過就不寫時間數字
 function summaryLine(p, machine) {
   if (!p || !p.ok) return '';
-  const parts = [p.topic.label + (p.topic.id === 'lm' ? '（' + p.formatLabel + '）' : ''), '後端 ' + (p.backend === 'cudaweb' ? '顯示卡運算' : p.backend === 'cpu-py' ? '處理器（Python，diffusers）' : p.backend === 'js-port' ? '處理器（JS 移植版）' : p.backend), '訓練 ' + p.train.steps + ' 步'];
+  const parts = [p.topic.label + (p.topic.id === 'lm' ? '（' + p.formatLabel + '）' : ''), '後端 ' + (p.backend === 'cudaweb' ? '顯示卡運算' : p.backend === 'cpu-py' ? '處理器（Python，diffusers）' : p.backend === 'js-port' ? '處理器（JS 移植版）' : p.backend === 'js-gpu' ? '顯示卡（WebGPU 移植版，實驗）' : p.backend), '訓練 ' + p.train.steps + ' 步'];
   const g = machine && machine.gpu;
   parts.push(g === true ? '這台偵測到 GPU' : g === false ? '這台沒有偵測到 GPU，會很慢或無法開始' : '這台是否有 GPU：還沒確認');
   return parts.join('；');

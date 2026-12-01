@@ -1,7 +1,7 @@
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('js-gpgpu/ops/pixart_cpu.js'), require('js-gpgpu/ops/pixart_grad.js'), require('js-gpgpu/ops/pixart_load.js'), require('js-gpgpu/ops/pixart_train.js'), require('js-gpgpu/ops/pixart_init.js'), require('./checkpoint_core.js'));
-  else root.FaDiffusionPortCore = factory(root.FaPixartCpu, root.FaPixartGrad, root.FaPixartLoad, root.FaPixartTrain, root.FaPixartInit, root.FaCheckpointCore);
-})(typeof self !== 'undefined' ? self : this, function (PX, GR, LD, TR, INIT, CK) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('js-gpgpu/ops/pixart_cpu.js'), require('js-gpgpu/ops/pixart_grad.js'), require('js-gpgpu/ops/pixart_load.js'), require('js-gpgpu/ops/pixart_train.js'), require('js-gpgpu/ops/pixart_init.js'), require('./checkpoint_core.js'), (function () { try { return require('js-gpgpu/ops/pixart_gpu.js'); } catch (e) { return null; } })());
+  else root.FaDiffusionPortCore = factory(root.FaPixartCpu, root.FaPixartGrad, root.FaPixartLoad, root.FaPixartTrain, root.FaPixartInit, root.FaCheckpointCore, root.FaPixartGpu || null);
+})(typeof self !== 'undefined' ? self : this, function (PX, GR, LD, TR, INIT, CK, PG) {
 'use strict';
 // 擴散模型（圖片生成）的產品路徑：移植自 diffusers v0.35.2（Apache-2.0）的 PixArtTransformer2DModel、DDPMScheduler、DDIMScheduler、EMAModel、AdamW 訓練迴圈。
 // 模型本體與排程都在 js-gpgpu 的 ops/pixart_*.js（逐位對拍 diffusers，見 js-gpgpu CHANGELOG）；本檔只做「產品接線」：
@@ -110,10 +110,9 @@ function accumulate(W, G, items) {
   }
   return loss;
 }
-// 一個訓練步；回傳 { step, loss, gradNorm, lr }
-function trainStep(tr) {
+// 這一步的批次（只由 seed 與步數決定）
+function makeItems(tr) {
   const rng = stepRng(tr.seed, tr.step), n = tr.meta.N * tr.meta.P * tr.meta.P * tr.meta.C, items = [];
-  zeroGrad(tr.G);
   for (let b = 0; b < tr.batch; b++) {
     const idx = Math.min(tr.x0.length - 1, Math.floor(rng.uniform(0, 1) * tr.x0.length));
     const t = Math.min(tr.T - 1, Math.floor(rng.uniform(0, 1) * tr.T));
@@ -122,6 +121,12 @@ function trainStep(tr) {
     const x0 = tr.x0[idx];
     items.push({ xt: TR.ddpmAddNoise(x0, noise, tr.ab[t]), tgt: targetOf(tr.pred, x0, noise, tr.ab[t]), tok: dropped ? [] : tr.toks[idx], t: t });
   }
+  return items;
+}
+// 一個訓練步（CPU 移植版）；回傳 { step, loss, gradNorm, lr }
+function trainStep(tr) {
+  const items = makeItems(tr);
+  zeroGrad(tr.G);
   const loss = accumulate(tr.W, tr.G, items);
   const gn = gradNorm(tr.G);
   if (tr.clip > 0 && gn > tr.clip) { const sc = tr.clip / (gn + 1e-6); TR.leaves(tr.G).forEach((a) => { for (let i = 0; i < a.length; i++) a[i] *= sc; }); }
@@ -131,6 +136,18 @@ function trainStep(tr) {
   tr.step += 1; tr.lossTail.push(loss); if (tr.lossTail.length > 50) tr.lossTail.shift();
   return { step: tr.step, loss: loss, gradNorm: gn, lr: lr };
 }
+
+// 一個訓練步（GPU 移植版，WebGPU f32；js-gpgpu ops/pixart_gpu.js）：gpu＝{ dev, nn }。同一個 tr 結構（Float64Array，值為 f32 可表示），所以檢查點、取樣、CPU 退回都沿用。
+async function trainStepGpu(tr, gpu) {
+  if (!PG) throw new Error('這個環境沒有載入 GPU 移植版模組（pixart_gpu）');
+  if (gpu.nn) PG.setDeps({ nn: gpu.nn });
+  if (!gpu.ops) { gpu.ops = PG.makeOps(gpu.dev, tr.meta.D, tr.meta.heads, tr.meta.hd); }
+  const items = makeItems(tr), lr = lrAt(tr, tr.step);
+  const r = await PG.trainStep(gpu.dev, tr, items, { lr: lr, wd: tr.wd, clip: tr.clip }, gpu.ops);
+  tr.step += 1; tr.lossTail.push(r.loss); if (tr.lossTail.length > 50) tr.lossTail.shift();
+  return { step: tr.step, loss: r.loss, gradNorm: r.gradNorm, lr: lr };
+}
+function gpuAvailable() { return !!PG; }
 
 // ---- DDIM 取樣（η＝0）与無分類器引導：ε̂＝ε_空 ＋ w·(ε_條件 − ε_空) ----
 // prompts：每個提示一串位元組詞元（[]＝空 caption）；沒有 prompts 就是一組空 caption。回傳 { groups:[{tokens, images}], finite, k, n, guidance, H, W, C }
@@ -257,5 +274,5 @@ function restoreInto(tr, bundle, fields) {
   return tr;
 }
 
-return { MAXTOK, VOCAB, SOURCE, CKPT_VERSION, CKPT_KIND, CKPT_TENSORS, metaOf, initModel, stateDict, loadStateDict, patchifyC, unpatchifyC, encodeText, synthGray, schedule, targetOf, toEps, createTrainer, accumulate, zeroGrad, trainStep, lrAt, sample, canon, fingerprintFields, fingerprintHash, packCkpt, setSha, checkCkptV2, restoreInto, gradNorm };
+return { MAXTOK, VOCAB, SOURCE, CKPT_VERSION, CKPT_KIND, CKPT_TENSORS, metaOf, initModel, stateDict, loadStateDict, patchifyC, unpatchifyC, encodeText, synthGray, schedule, targetOf, toEps, createTrainer, accumulate, zeroGrad, makeItems, trainStep, trainStepGpu, gpuAvailable, lrAt, sample, canon, fingerprintFields, fingerprintHash, packCkpt, setSha, checkCkptV2, restoreInto, gradNorm };
 });

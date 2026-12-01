@@ -768,7 +768,7 @@ function guidedEntryPanel(){
   function summaryBar(){
     var wrap=h('div',{'class':'gd-sum'});var tp=S.topic&&G.TOPICS.filter(function(t){return t.id===S.topic})[0];
     if(S.step>1&&tp)wrap.appendChild(h('span',{'class':'badge',text:'主題：'+tp.label}));
-    if(S.step>2&&S.topic==='draw'){var pd=plan();wrap.appendChild(h('span',{'class':'badge',text:'方向：畫圖，'+(pd.backend==='cudaweb'?'顯示卡':pd.backend==='cpu-py'?'處理器（Python，diffusers）':'處理器（JS 移植版）')+'，'+pd.draw.steps+' 步'}))}
+    if(S.step>2&&S.topic==='draw'){var pd=plan();wrap.appendChild(h('span',{'class':'badge',text:'方向：畫圖，'+(pd.backend==='cudaweb'?'顯示卡':pd.backend==='cpu-py'?'處理器（Python，diffusers）':pd.backend==='js-gpu'?'顯示卡（WebGPU 移植版，實驗）':'處理器（JS 移植版）')+'，'+pd.draw.steps+' 步'}))}
     if(S.step>2&&S.topic==='lm'){var p=plan();wrap.appendChild(h('span',{'class':'badge',text:'方向：'+p.formatLabel+(S.moe?'＋專家混合':'')+(S.method!=='sft'?'＋'+G.METHODS.filter(function(m){return m.id===S.method})[0].label:'')}))}
     if(S.step>3)wrap.appendChild(h('span',{'class':'badge',text:'資料：'+dataCount().count+(S.topic==='draw'?' 張':' 筆')}));
     return wrap}
@@ -813,10 +813,10 @@ function guidedEntryPanel(){
   function step2draw(){
     var p=plan(),wrap=h('div',{});wrap.appendChild(h('div',{'class':'gd-q',text:'怎麼訓練？'}));
     wrap.appendChild(h('div',{'class':'gd-note',text:p.notes[0]}));
-    wrap.appendChild(h('div',{'class':'gd-note',id:'gdEngine',text:'目前引擎：'+((S.caps&&S.caps.diffusion&&S.caps.diffusion.engine)||'PixArtTransformer2DModel（移植自 diffusers v0.35.2）')+'；裝置：'+(p.backend==='cpu-py'?'處理器（Python／torch）':p.backend==='cudaweb'?'顯示卡':'處理器（JS，Float64）')+'；顯示卡版尚未完成'}));
+    wrap.appendChild(h('div',{'class':'gd-note',id:'gdEngine',text:'目前引擎：'+((S.caps&&S.caps.diffusion&&S.caps.diffusion.engine)||'PixArtTransformer2DModel（移植自 diffusers v0.35.2）')+'；裝置：'+(p.backend==='cpu-py'?'處理器（Python／torch）':p.backend==='js-gpu'?'顯示卡（WebGPU，f32；失敗會永久退回處理器）':p.backend==='cudaweb'?'顯示卡':'處理器（JS，Float64）')+(p.backend==='js-gpu'?'；預設關，目前比處理器慢':'；WebGPU 移植版為實驗選項，預設關')}));
     if(!p.draw.textCond)wrap.appendChild(h('div',{'class':'warn',text:'這個伺服器沒有回報文字條件的能力，所以這次只能畫不依文字的圖。'}));
     var cards=h('div',{'class':'gd-cards',role:'radiogroup','aria-label':'運算後端'});
-    [['js-port','處理器（JS 移植版）','移植自 diffusers 的 PixArt，在這個程式裡用處理器算，不需要 Python'],['cpu-py','處理器（Python，diffusers）','用 Python 呼叫 diffusers 原樣的程式（需要 torch），通常比較快，可存檢查點與續訓'],['cudaweb','顯示卡（cudaweb）','顯示卡（WGSL）版還沒完成移植，目前不提供']].forEach(function(b){
+    [['js-port','處理器（JS 移植版）','移植自 diffusers 的 PixArt，在這個程式裡用處理器算，不需要 Python'],['cpu-py','處理器（Python，diffusers）','用 Python 呼叫 diffusers 原樣的程式（需要 torch），通常比較快，可存檢查點與續訓'],['js-gpu','顯示卡（WebGPU 移植版，實驗）','預設關；f32；每個運算回讀，目前比處理器慢很多（見 js-gpgpu CHANGELOG 1.10.0）；失敗會永久退回處理器移植版'],['cudaweb','顯示卡（cudaweb）','舊的顯示卡路徑不提供（用上面的 WebGPU 移植版）']].forEach(function(b){
       var on=p.backends.indexOf(b[0])>=0,chk=p.backend===b[0];
       var rb=h('input',{type:'radio',name:'gdBk','data-backend':b[0],disabled:!on,onchange:function(){S.dbk=b[0];draw()}});rb.checked=chk;
       cards.appendChild(h('label',{'class':'gd-card'+(chk?' sel':'')+(on?'':' off')},[h('span',{'class':'t'},[rb,b[1]]),h('span',{'class':'d',text:on?b[2]:'伺服器回報這個後端目前不能用'})]))});

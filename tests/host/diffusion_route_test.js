@@ -75,6 +75,23 @@ function mk(hostOps, extra) {
   check('js-port 續訓：從第 2 步接著跑 1 步，記錄的第 3 步損失與一次跑完 3 步逐位相同', r.j && r.j.started === true && sC.state === 'done' && sC.records.length === 1 && sC.records[0].step === 3 && sC.records[0].loss === sA.records[2].loss, { r: r.j, c: sC.records, a: sA.records && sA.records[2], err: sC.error });
   r = await mkS().req('POST', '/api/diffusion/start', Object.assign({ name: 'ck-d', resumeFrom: 'fin_00000002', more: 1, steps: 1 }, body0, { lr: 0.01 }));
   check('續訓：設定（lr）不同時拒絕並列出欄位', r.s === 409 || (r.j && r.j.started === true && (await (async () => { await new Promise((res) => setTimeout(res, 100)); return true; })()) && false), r);
+  // GPU 移植版（js-gpu，實驗、預設關）：預設後端不變；沒有裝置時說明原因並照 CPU 移植版跑；GPU 執行失敗時永久退回 CPU（跨啟動記在偏好）
+  const cap0 = (await mk({}).req('GET', '/api/llmfull/capabilities')).j.diffusion;
+  check('能力旗標：jsGpu 可用但預設關（jsGpuDefault false）', cap0.jsGpu === true && cap0.jsGpuDefault === false && /實驗/.test(cap0.jsGpuNote), cap0);
+  const tg0 = mk({}); r = await tg0.req('POST', '/api/diffusion/start', { name: 'g0', steps: 2 });
+  check('不指定後端：預設仍是 js-port（沒有改預設值）', r.j && r.j.backend === 'js-port', r.j);
+  const tg1 = mk({}); r = await tg1.req('POST', '/api/diffusion/start', { name: 'g1', backend: 'js-gpu', steps: 2 });
+  let sg = await runTo(tg1);
+  check('js-gpu 沒有 WebGPU 裝置：照 CPU 移植版跑完，頁面據實標示退回與原因', r.j && r.j.started === true && r.j.backend === 'js-gpu' && /處理器（JS，Float64；GPU 失敗後永久退回/.test(r.j.device) && sg.state === 'done' && sg.records.length === 2 && /WebGPU/.test(sg.gpuFallback || ''), { r: r.j, sg: sg.gpuFallback, err: sg.error });
+  let prefs = {}; const boom = { llmFullGpu: async () => ({ device: {}, nn: { runWgsl: async () => { throw new Error('模擬的 GPU 執行失敗'); } } }), prefsGet: () => prefs, prefsSet: (o) => { prefs = o; } };
+  const tg2 = mk({}, boom); r = await tg2.req('POST', '/api/diffusion/start', { name: 'g2', backend: 'js-gpu', steps: 3 });
+  sg = await runTo(tg2);
+  check('js-gpu 第一步 GPU 失敗：永久退回 CPU 移植版，3 步跑完，記進偏好', sg.state === 'done' && sg.records.length === 3 && /模擬的 GPU 執行失敗/.test(sg.gpuFallback || '') && /模擬的 GPU 執行失敗/.test(prefs.diffusionGpuBroken || ''), { sg: sg.gpuFallback, err: sg.error, prefs });
+  const capB = (await tg2.req('GET', '/api/llmfull/capabilities')).j.diffusion;
+  check('失敗後能力旗標 jsGpu 變 false（永久）', capB.jsGpu === false, capB);
+  const tg3 = mk({}, Object.assign({}, boom, { llmFullGpu: async () => { throw new Error('不應再嘗試 GPU'); } })); r = await tg3.req('POST', '/api/diffusion/start', { name: 'g3', backend: 'js-gpu', steps: 1 });
+  sg = await runTo(tg3);
+  check('重啟後（偏好已記）再要 js-gpu：不再嘗試 GPU，說明先前失敗', sg.state === 'done' && /先前 GPU 移植版失敗過/.test(sg.gpuFallback || ''), sg.gpuFallback);
   console.log(bad.length ? '失敗 ' + bad.length + ' 項：' + bad.join('；') : '全部通過（' + ok + ' 項）');
   process.exit(bad.length ? 1 : 0);
 })().catch((e) => { console.log('FAIL 例外', e && e.stack); process.exit(1); });

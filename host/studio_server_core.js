@@ -640,6 +640,9 @@
                 // WGSL（顯示卡）整模型版未完成，所以不提供 cudaweb；要求 cudaweb 時回 409 並說明。檢查點 v2（diffusers state_dict 鍵名）只有 cpu-py 存取；JS 移植版暫時沒有存檔與續訓。
                 if (P.indexOf('/api/diffusion/') === 0) {
                     const DF = S.diffusion || (S.diffusion = { state: 'idle', backend: null, name: null, records: [], error: null, jobId: null, run: null });
+                    // GPU 移植版失敗後「永久退回 CPU」：記在偏好（跨重啟），使用者要重新試要自己清掉 diffusionGpuBroken
+                    const gpuBroken = () => S.diffusionGpuBroken || ((h.prefsGet && h.prefsGet()) || {}).diffusionGpuBroken || null;
+                    const gpuMarkBroken = (msg) => { S.diffusionGpuBroken = msg; try { if (h.prefsSet) h.prefsSet(Object.assign({}, (h.prefsGet && h.prefsGet()) || {}, { diffusionGpuBroken: msg })); } catch (e) { /* 偏好存不了也不影響本次 */ } };
                     const MAXTOK = DCo.MAXTOK, MAXSTEPS = 12000, GUIDE_DEF = 3, MAXIMG = 128;
                     const ENGINE = DCo.SOURCE.replace('diffusers v0.35.2 ', '') + '（移植自 diffusers v0.35.2）';
                     // base64（檢查點檔案在渲染行程與主行程之間傳遞）；sha256：沒有 Node crypto（瀏覽器）時接上 asset_core 的純 JS 版
@@ -652,7 +655,7 @@
                         const groups = Array.isArray(smp.groups) && smp.groups.length ? smp.groups.map((g, i) => ({ caption: (caps && caps[i]) || '', images: g.images || [] })) : [{ caption: '', images: smp.images || [] }];
                         return { n: smp.n, H: smp.H, W: smp.W, C: smp.C || 1, ddimSteps: smp.k, finite: smp.finite, guidance: smp.guidance == null ? null : smp.guidance, groups, images: groups[0].images };
                     };
-                    const engineInfo = () => ({ engine: ENGINE, device: DF.backend === 'cpu-py' ? '處理器（Python／torch）' : '處理器（JS，Float64）', backend: DF.backend });
+                    const engineInfo = () => ({ engine: ENGINE, device: DF.backend === 'cpu-py' ? '處理器（Python／torch）' : (DF.backend === 'js-gpu' && !DF.gpuFallback) ? '顯示卡（WebGPU，f32；實驗，預設關）' : DF.gpuFallback ? '處理器（JS，Float64；GPU 失敗後永久退回，原因：' + DF.gpuFallback + '）' : '處理器（JS，Float64）', backend: DF.backend, gpuFallback: DF.gpuFallback || null });
                     if (method === 'GET' && P === '/api/diffusion/checkpoints') {
                         if (!h.desktop) return bad(400, NOT_DESKTOP);
                         const r = await callHost('studio_diffusion_ckpts', {}, 20000);
@@ -671,7 +674,7 @@
                         const name = String(body.name || ''); if (!name || !Asset.safeName(name)) return bad(400, '請先填一個合法的名稱（不可含斜線或 ..）');
                         const backend = String(body.backend || 'js-port');
                         if (backend === 'cudaweb') return bad(409, '顯示卡（WGSL）版的擴散模型還沒完成移植，目前不提供；請改用 js-port（JS 移植版）或 cpu-py（Python，呼叫 diffusers）。引擎：' + ENGINE);
-                        if (backend !== 'js-port' && backend !== 'cpu-py') return bad(400, '未知的後端：' + backend + '（可選 js-port、cpu-py）');
+                        if (backend !== 'js-port' && backend !== 'cpu-py' && backend !== 'js-gpu') return bad(400, '未知的後端：' + backend + '（可選 js-port、cpu-py、js-gpu）');
                         let spec, sampleN = 4, resumeFrom = null, resumeMore = 0, ckptAt = [], trainImages = null, dataKind = 'seeds', captions = null, promptToks = null, promptCaps = null, guidance = GUIDE_DEF, textCond = false;
                         try {
                             const steps = Math.max(1, Math.min(MAXSTEPS, parseInt(body.steps, 10) || 2));
@@ -720,9 +723,17 @@
                         const reset = () => { DF.records = []; DF.error = null; DF.samples = null; DF.trainImages = trainImages; DF.dataKind = dataKind; DF.textCond = textCond; DF.captions = captions; DF.promptCaptions = promptCaps; DF.cfg = spec.cfg; DF.pred = spec.pred; DF.W = null; DF.weights = null; DF.guidance = guidance; };
                         if (body.resumeFrom) { resumeFrom = String(body.resumeFrom); resumeMore = parseInt(body.more, 10) || 0; if (resumeMore <= 0) return bad(400, '續訓要再訓練的步數 more 必須是正整數'); }
                         if (Array.isArray(body.ckptAt)) ckptAt = body.ckptAt.map((x) => parseInt(x, 10)).filter((x) => x > 0);
-                        if (backend === 'js-port') {
+                        if (backend === 'js-port' || backend === 'js-gpu') {
+                            // GPU 移植版（實驗、預設關）：要有 WebGPU 裝置；沒有或曾經失敗過（永久退回）就說明並照 CPU 移植版跑，不默默假裝
+                            let gpu = null, gpuNote = null;
+                            if (backend === 'js-gpu') {
+                                if (gpuBroken()) gpuNote = '先前 GPU 移植版失敗過，已永久退回 CPU 移植版：' + gpuBroken();
+                                else if (!DCo.gpuAvailable()) gpuNote = '這個環境沒有載入 GPU 移植版模組';
+                                else { const G = h.llmFullGpu ? await h.llmFullGpu() : null; if (!G || !G.device) gpuNote = (G && G.reason) || '這個環境沒有 WebGPU 裝置（需要在渲染行程裡執行）'; else gpu = { dev: G.device, nn: G.nn }; }
+                                if (!gpu) { DF.gpuFallback = gpuNote; }
+                            }
                             if ((resumeFrom || ckptAt.length) && !h.desktop) return bad(400, NOT_DESKTOP);
-                            const jobJ = { cfg: spec.cfg, lr: spec.lr, batch: spec.batch, pred: spec.pred, drop: spec.drop, steps: resumeFrom ? resumeMore : spec.steps, seed: 7, emaDecay: 0.999, clip: 1, wd: 0.01, schedule: spec.schedule, dtype: 'float64' };
+                            const jobJ = { cfg: spec.cfg, lr: spec.lr, batch: spec.batch, pred: spec.pred, drop: spec.drop, steps: resumeFrom ? resumeMore : spec.steps, seed: 7, emaDecay: 0.999, clip: 1, wd: 0.01, schedule: spec.schedule, dtype: backend === 'js-gpu' ? 'float32' : 'float64' };
                             const fieldsJ = DCo.fingerprintFields(jobJ);
                             const tr = DCo.createTrainer({ cfg: spec.cfg, seed: 7, lr: spec.lr, batch: spec.batch, pred: spec.pred, imgs: spec.imgs, caps: spec.caps, drop: spec.drop, steps: spec.steps, schedule: spec.schedule, emaDecay: 0.999, clip: 1, wd: 0.01 });
                             // 續訓：從主行程讀檢查點（diffusers state_dict 鍵名；本行程寫的另帶 Float64 精確副檔，續訓與不中斷逐位相同）
@@ -737,7 +748,7 @@
                                 } catch (e) { return bad(409, String((e && e.message) || e)); }
                                 target = tr.step + resumeMore; tr.steps = target;
                             }
-                            DF.state = 'running'; DF.backend = 'js-port'; DF.name = name; DF.jobId = null; reset();
+                            DF.state = 'running'; DF.backend = backend; DF.name = name; DF.jobId = null; reset(); DF.gpuFallback = backend === 'js-gpu' && !gpu ? gpuNote : null;
                             const every = h.desktop ? Math.max(1, Math.floor(target / 10)) : 0;
                             const saveCkpt = async (tag) => {
                                 const pk = DCo.packCkpt(tr, fieldsJ, null), files = {}; Object.keys(pk.files).forEach((fn) => { files[fn] = b64enc(pk.files[fn]); });
@@ -747,7 +758,18 @@
                             };
                             DF.run = (async () => {
                                 for (let k = tr.step; k < target; k++) {
-                                    const t0 = Date.now(), r = DCo.trainStep(tr);
+                                    const t0 = Date.now(); let r;
+                                    if (gpu) {
+                                        const before = tr.opt.t;
+                                        try { r = await DCo.trainStepGpu(tr, gpu); }
+                                        catch (e) {
+                                            // GPU 失敗：永久退回 CPU 移植版。更新階段才失敗（優化器步數已動）狀態不一致，不能繼續，直接報錯
+                                            gpuMarkBroken(String((e && e.message) || e)); DF.gpuFallback = gpuBroken(); gpu = null;
+                                            if (tr.opt.t !== before) throw new Error('GPU 步驟在更新階段失敗，狀態不一致，已停止（之後都用 CPU 移植版）：' + S.diffusionGpuBroken);
+                                            log('擴散（js-gpu）失敗，永久退回 CPU 移植版：' + S.diffusionGpuBroken, { level: 'warn' });
+                                            r = DCo.trainStep(tr);
+                                        }
+                                    } else r = DCo.trainStep(tr);
                                     DF.records.push({ step: r.step, loss: r.loss, ms: Date.now() - t0 });
                                     if (h.desktop && (r.step === target || ckptAt.indexOf(r.step) >= 0 || (every && r.step % every === 0))) await saveCkpt((r.step === target ? 'fin_' : ckptAt.indexOf(r.step) >= 0 ? 'fix_' : 'auto_') + String(r.step).padStart(8, '0'));
                                     await new Promise((res) => setTimeout(res, 0));   // 讓出事件圈，狀態查詢才能回應
@@ -757,8 +779,8 @@
                                 DF.samples = normSamples(Object.assign({}, sm, { groups: sm.groups }), promptCaps); DF.samples.guidance = textCond ? guidance : null;
                                 DF.W = tr.ema.shadow; DF.state = 'done';
                             })().catch((e) => { DF.state = 'error'; DF.error = String((e && e.message) || e); log('擴散（js-port）失敗：' + DF.error, { level: 'error' }); });
-                            log('擴散（js-port，' + ENGINE + '）開始：' + name + '，' + (resumeFrom ? '從檢查點續訓再 ' + resumeMore + ' 步' : spec.steps + ' 步') + (textCond ? '，有文字條件' : ''));
-                            return ok(Object.assign({ started: true, backend: 'js-port', steps: spec.steps, textCond: textCond, resumeFrom: resumeFrom, resumeMore: resumeMore }, engineInfo()));
+                            log('擴散（' + backend + '，' + ENGINE + '）開始：' + name + '，' + (resumeFrom ? '從檢查點續訓再 ' + resumeMore + ' 步' : spec.steps + ' 步') + (textCond ? '，有文字條件' : ''));
+                            return ok(Object.assign({ started: true, backend: backend, steps: spec.steps, textCond: textCond, resumeFrom: resumeFrom, resumeMore: resumeMore }, engineInfo()));
                         }
                         // cpu-py：工作檔交給主行程（llm_full_cpu.py 的 diffusion 區塊 → diffusion_port_job.py）；訓練後送回 EMA 與原始權重（diffusers 鍵名），之後的取樣（/api/diffusion/sample）在本行程用移植版做
                         if (!h.desktop) return bad(400, NOT_DESKTOP);
@@ -795,7 +817,7 @@
                 if (P.indexOf('/api/llmfull/') === 0) {
                     const LF = S.llmfull || (S.llmfull = { backend: null, name: null, state: 'idle', error: null, records: [], ckpt: null, checkpoint: null, jobId: null, run: null });
                     // A1 能力查詢：引導入口的 MoE 標示依這裡的旗標（cpuPy＝cpu-py 路由已接；cudaweb＝cudaweb 的 MoE 裝置路徑已接，目前 false）
-                    if (method === 'GET' && P === '/api/llmfull/capabilities') return ok({ moe: { cpuPy: true, cudaweb: false }, diffusion: { cpuPy: true, jsPort: true, cudaweb: false, cudawebReason: '顯示卡（WGSL）版的擴散模型還沒完成移植', engine: DCo.SOURCE.replace('diffusers v0.35.2 ', '') + '（移植自 diffusers v0.35.2）', textCond: true, guidance: true, maxStepsPerRun: 12000, cumulativeByResume: true, resumeCpuPy: true, resumeJsPort: true } });
+                    if (method === 'GET' && P === '/api/llmfull/capabilities') return ok({ moe: { cpuPy: true, cudaweb: false }, diffusion: { cpuPy: true, jsPort: true, jsGpu: DCo.gpuAvailable() && !(S.diffusionGpuBroken || ((h.prefsGet && h.prefsGet()) || {}).diffusionGpuBroken), jsGpuDefault: false, jsGpuNote: '顯示卡（WebGPU）移植版：實驗、預設關、f32；每個運算回讀，目前比 CPU 移植版慢（見 js-gpgpu CHANGELOG 1.10.0）；失敗會永久退回 CPU 移植版', cudaweb: false, cudawebReason: '顯示卡（WGSL）版的擴散模型還沒完成移植', engine: DCo.SOURCE.replace('diffusers v0.35.2 ', '') + '（移植自 diffusers v0.35.2）', textCond: true, guidance: true, maxStepsPerRun: 12000, cumulativeByResume: true, resumeCpuPy: true, resumeJsPort: true } });
                     if (method === 'GET' && P === '/api/llmfull/status') {
                         if (LF.backend === 'cpu-py' && LF.jobId && LF.state === 'running') { const r = await callHost('studio_llmfull_status', { jobId: LF.jobId }, 20000); if (r.ok !== false) { LF.records = r.records || LF.records; LF.state = r.state || LF.state; LF.error = r.error || LF.error; LF.ckpt = r.ckpt || LF.ckpt; } }
                         return ok({ backend: LF.backend, name: LF.name, state: LF.state, error: LF.error, records: LF.records.slice(-500), ckpt: LF.ckpt, selection: LF.selection || null });
