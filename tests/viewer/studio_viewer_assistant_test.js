@@ -22,7 +22,8 @@ check('逐字預覽：預覽來自核心的 outboundFor（與送出的字串同�
 check('逐字預覽：送出前先算一次預覽，送出的每一段都與預覽逐字比對，不同就不送出', /pv=await CA\.outboundFor\(args\)/.test(block) && /if\(!pv\[i\]\|\|pv\[i\]!==p\)/.test(block) && /throw new Error\('預覽與送出內容不同'\)/.test(block));
 check('逐字預覽：隱私說明寫明「原樣送出、只有這些」，離線不送出', /原樣送給線上 AI，只有這些，不含其他資料/.test(block) && /離線模式不送出任何內容/.test(block));
 check('離線模式有說明資料不離開本機', /離線（資料不離開本機）/.test(block));
-check('大檔不整個讀：文字檔只讀前 8 KB，截斷後切到最後一個換行，圖片只量尺寸', /f\.slice\(0,8192\)/.test(block) && /lastIndexOf\('\\n'\)/.test(block) && /imgSize\(f\)/.test(block));
+check('大檔不整個讀：文字檔最多讀 2 MB（超過標為抽樣並截到最後一個換行），側寫的前段 8 KB，圖片只量尺寸', /LIM=2097152/.test(block) && /f\.slice\(0,Math\.min\(f\.size,LIM\)\)/.test(block) && /base\.sampled=true/.test(block) && /lastIndexOf\('\\n'\)/.test(block) && /imgSize\(f\)/.test(block));
+check('側寫：讀完的檔案交給 FaProfileReport.build，報告顯示在對話框，警告與錯誤會列為風險提示', /FaProfileReport\.build\(out\)/.test(block) && /風險提示：/.test(block) && /\(警告\|錯誤\)/.test(block));
 check('選檔案或資料夾：資料夾用 webkitdirectory，一次最多 200 個', /webkitdirectory:true/.test(block) && /slice\(0,200\)/.test(block));
 check('確認與換一個按鈕只在有提議時顯示，並送「好」與「換一個」', /setButtons\(!!r\.proposal\)/.test(block) && /go\('好'\)/.test(block) && /go\('換一個'\)/.test(block));
 check('確認只呼叫 FaGuidedApply 填表單，不呼叫開始訓練的 API', /window\.FaGuidedApply\(r\.apply\.sel\)/.test(block) && !/\/api\/llmfull\/start/.test(block) && !/\/api\/diffusion\/start/.test(block));
