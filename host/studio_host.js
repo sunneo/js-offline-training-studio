@@ -584,11 +584,11 @@ function createStudioHost(d) {
     async studio_diffusion_ckpt_write(p) {
       try {
         const name = String(p.name || ''), tag = String(p.tag || '');
-        if (!/^[w.-]+$/.test(name) || !/^[w.-]+$/.test(tag) || name.indexOf('..') >= 0) return { ok: false, error: '名稱或標籤不合法' };
+        if (!/^[\w.-]+$/.test(name) || !/^[\w.-]+$/.test(tag) || name.indexOf('..') >= 0) return { ok: false, error: '名稱或標籤不合法' };
         const root = jf('diffusion-ckpt/' + name + '-js'), final = P.join(root, tag), tmp = final + '.tmp';
         if (exists(final)) return { ok: false, error: '檢查點已存在，不覆寫：' + final };
         fs.mkdirSync(root, { recursive: true }); fs.rmSync(tmp, { recursive: true, force: true }); fs.mkdirSync(tmp);
-        for (const fn of Object.keys(p.files || {})) { if (!/^[w.-]+$/.test(fn)) return { ok: false, error: '檔名不合法：' + fn }; fs.writeFileSync(P.join(tmp, fn), Buffer.from(String(p.files[fn]), 'base64')); }
+        for (const fn of Object.keys(p.files || {})) { if (!/^[\w.-]+$/.test(fn)) return { ok: false, error: '檔名不合法：' + fn }; fs.writeFileSync(P.join(tmp, fn), Buffer.from(String(p.files[fn]), 'base64')); }
         fs.writeFileSync(P.join(tmp, 'ckpt.json'), JSON.stringify(p.ckpt, null, 1));
         fs.renameSync(tmp, final);
         return { ok: true, dir: final };
