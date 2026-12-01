@@ -42,7 +42,7 @@ function mk(hostOps, extra) {
   r = await t.req('POST', '/api/diffusion/start', { name: 'd-cpu', backend: 'cpu-py', steps: 3, seeds: [4, 5], pred: 'sample' });
   check('cpu-py：啟動成功，步數 3，回報引擎', r.j && r.j.started === true && r.j.backend === 'cpu-py' && r.j.steps === 3 && /移植自 diffusers v0\.35\.2/.test(r.j.engine) && /Python/.test(r.j.device), r.j);
   const dj = captured && captured.job.diffusion;
-  check('工作檔：PixArt 設定（d16、2 頭、patch 2）、pred=sample、步數 3、AdamW 超參數、指紋與欄位', dj && dj.cfg.d === 16 && dj.cfg.heads === 2 && dj.cfg.patch === 2 && dj.pred === 'sample' && dj.steps === 3 && dj.clip === 1 && dj.wd === 0.01 && dj.emaDecay === 0.999 && /^[0-9a-f]{64}$/.test(dj.fingerprint) && dj.fingerprint_fields.family === 'PixArtTransformer2DModel' && /diffusers v0\.35\.2/.test(dj.fingerprint_fields.source), dj && Object.keys(dj));
+  check('工作檔：PixArt 設定（d16、2 頭、patch 2）、pred=sample、步數 3、AdamW 超參數、指紋與欄位', dj && dj.cfg.d === 16 && dj.cfg.heads === 2 && dj.cfg.patch === 2 && dj.pred === 'sample' && dj.steps === 3 && dj.clip === 1 && dj.wd === 0.01 && dj.emaDecay === 0.999 && JSON.parse(dj.fingerprint_canon).family === 'PixArtTransformer2DModel' && /diffusers v0.35.2/.test(JSON.parse(dj.fingerprint_canon).source), dj && Object.keys(dj));
   check('工作檔：資料是 images（由種子合成的灰階圖）而非整批 items；沒有舊模型的 init 權重', dj && Array.isArray(dj.src.imgs) && dj.src.imgs.length === 2 && dj.src.imgs[0].length === 64 && dj.init === undefined && dj.items === undefined);
   check('工作檔：取樣要求與權重回傳（EMA 與原始）', dj && dj.sample.k === 10 && dj.emit_weights === true);
   r = await t.req('GET', '/api/diffusion/status');

@@ -53,7 +53,7 @@ assert.strictEqual(trJs.step, 3);
 assert.ok(Number.isFinite(DP.trainStep(trJs).loss), 'JS 載入 python 的檢查點後可續訓');
 // 反向：JS 寫的檢查點，python 要能續訓（下面第 4 點）。
 // 3. 從 3 步續訓 3 步（同一份資料與設定），與一次跑完的第 4 到 6 步損失一致
-const r2 = run(mkJob({ ckpt_dir: path.join(tmp, 'ck2'), resume: { dir: dir3, more: 3 } }), 'resume');
+const r2 = run(Object.assign(mkJob({ ckpt_dir: path.join(tmp, 'ck2'), resume: { dir: dir3, more: 3 } }), { fingerprint: undefined, fingerprint_fields: undefined, fingerprint_canon: DP.canon(fields) }), 'resume');
 assert.strictEqual(r2.status, 0, r2.stderr.slice(-500));
 const steps2 = r2.ev.filter((e) => e.step !== undefined && !e.event);
 assert.deepStrictEqual(steps2.map((e) => e.step), [4, 5, 6]);

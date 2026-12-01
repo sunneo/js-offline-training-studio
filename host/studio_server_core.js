@@ -738,7 +738,7 @@
                         if (!h.desktop) return bad(400, NOT_DESKTOP);
                         const jobD = { cfg: spec.cfg, lr: spec.lr, batch: spec.batch, pred: spec.pred, drop: spec.drop, steps: resumeFrom ? resumeMore : spec.steps, seed: 7, emaDecay: 0.999, clip: 1, wd: 0.01, schedule: spec.schedule, dtype: 'float32' };
                         const fields = DCo.fingerprintFields(jobD);
-                        const dj = Object.assign({}, jobD, { src: { imgs: spec.imgs.map((a) => Array.from(a)), caps: spec.caps }, fingerprint: DCo.fingerprintHash(fields), fingerprint_fields: fields, sample: { k: 10, n: sampleN, seed: 3, guidance: guidance, prompts: promptToks }, emit_weights: true, ckpt_at: ckptAt });
+                        const dj = Object.assign({}, jobD, { src: { imgs: spec.imgs.map((a) => Array.from(a)), caps: spec.caps }, fingerprint_canon: DCo.canon(fields), sample: { k: 10, n: sampleN, seed: 3, guidance: guidance, prompts: promptToks }, emit_weights: true, ckpt_at: ckptAt });
                         const r = await callHost('studio_llmfull_start', { name, job: { diffusion: dj, steps: spec.steps, cfg: spec.cfg, lr: spec.lr, wd: 0, clip: 1, seed: 7 }, rows: [], masks: null, initB64: null, resumeJobId: null, diffusionResumeFrom: resumeFrom, diffusionMore: resumeMore }, 60000);
                         if (r.ok === false) return bad(409, r.error);
                         DF.state = 'running'; DF.backend = 'cpu-py'; DF.name = name; DF.jobId = r.jobId; DF.ckptDir = r.ckptDir || null; reset();

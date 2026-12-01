@@ -111,7 +111,12 @@ def run(job):
     x_all = torch.tensor([r["img"] for r in rows], dtype=dtype).reshape(-1, H, W, C).permute(0, 3, 1, 2).contiguous()
     toks_all = [toks_of(r.get("cap")) for r in rows]
     n_img = x_all.shape[0]
-    fp_hash, fp_fields = job.get("fingerprint"), job.get("fingerprint_fields")
+    # 設定雜湊：JS 端傳來 canonical JSON 字串（瀏覽器端沒有 Node crypto），這裡算 sha256；也接受直接給 fingerprint＋fingerprint_fields
+    if job.get("fingerprint_canon"):
+        import hashlib
+        fp_hash, fp_fields = hashlib.sha256(job["fingerprint_canon"].encode("utf-8")).hexdigest(), json.loads(job["fingerprint_canon"])
+    else:
+        fp_hash, fp_fields = job.get("fingerprint"), job.get("fingerprint_fields")
     ck_root = job.get("ckpt_dir")
     resume = job.get("resume")
     step = 0
