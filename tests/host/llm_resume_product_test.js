@@ -2,7 +2,7 @@
 // cpu-py llm_full 續訓（產品路徑）：經 studio_host 的 studio_llmfull_start（真的 llm_full_cpu.py 子行程）。
 // 驗證：4 步存檔 → 以 resumeJobId 續跑 2 步，第 5–6 步的損失與 6 步直跑相同（容許 1e-6）；步數與資料位置接續正確；
 //       沒有檢查點、找不到作業時拒絕；被遮的資料（masks）可以經同一條路徑傳入。
-// 需要 Python 與 torch：FA_TEST_PYTHON（預設 C:/Python310/python.exe）。用法：node tests/host/llm_resume_product_test.js
+// 需要 Python 與 torch：FA_TEST_PYTHON（沒設就找 ai-temp/diffusers-env，再找 PATH 上有 torch 的 python；都沒有就略過）。用法：node tests/host/llm_resume_product_test.js
 const fs = require('fs'), os = require('os'), path = require('path');
 const cp = require('child_process');
 const { createStudioHost } = require('../../host/studio_host.js');
@@ -14,7 +14,8 @@ const check = (name, c, d) => { if (c) { ok++; console.log('ok   ' + name); } el
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fa-llmfull-resume-'));
 const here = path.join(__dirname, '..', '..', 'python');
 for (const f of ['llm_full_cpu.py', 'llm_scratch.py']) fs.copyFileSync(path.join(here, f), path.join(dir, f));
-const pyPath = process.env.FA_TEST_PYTHON || 'C:/Python310/python.exe';
+const pyPath = require('../support/py_torch.js').find();
+if (!pyPath) { console.log('略過：找不到有 torch 的 Python（設 FA_TEST_PYTHON，或建立 tw_stock_db/ai-temp/diffusers-env）'); process.exit(0); }
 fs.writeFileSync(path.join(dir, 'llm-export-config.json'), JSON.stringify({ trainPython: pyPath }));
 const h = createStudioHost({ fs, path, os, cp, hostDir: dir, loraDir: path.join(dir, 'none') });
 

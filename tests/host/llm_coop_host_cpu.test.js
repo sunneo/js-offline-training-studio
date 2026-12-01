@@ -18,7 +18,8 @@ const check = (name, c, d) => { if (c) { ok++; console.log('ok   ' + name); } el
   const here = path.join(__dirname, '..', '..', 'python');
   for (const f of ['hetero_cpu_grad.py', 'llm_full_cpu.py', 'llm_scratch.py']) fs.copyFileSync(path.join(here, f), path.join(dir, f));
   // 指定有 numpy 與 torch 的 Python（測試環境；產品上由「設定」的 trainPython 決定）
-  const pyPath = process.env.FA_TEST_PYTHON || 'C:/Python310/python.exe';
+  const pyPath = require('../support/py_torch.js').find();
+if (!pyPath) { console.log('略過：找不到有 torch 的 Python（設 FA_TEST_PYTHON，或建立 tw_stock_db/ai-temp/diffusers-env）'); process.exit(0); }
   fs.writeFileSync(path.join(dir, 'llm-export-config.json'), JSON.stringify({ trainPython: pyPath }));
   const h = createStudioHost({ fs, path, os, cp, hostDir: dir, loraDir: path.join(dir, 'none') });
   const callHost = (op, p) => h.handle(op, p);

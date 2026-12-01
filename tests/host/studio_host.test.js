@@ -6,7 +6,7 @@ let ok = 0; const bad = [];
 const check = (n, c, x) => { if (c) ok++; else { bad.push(n); console.log('FAIL', n, x === undefined ? '' : JSON.stringify(x).slice(0, 400)); } };
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fa-studio-host-'));
-  const cp = { spawnSync: () => ({ error: new Error('ENOENT'), status: null }), spawn: () => { throw new Error('不應該啟動子行程'); } };
+  const cp = { spawnSync: () => ({ error: new Error('ENOENT'), status: null }), execFile: (c, a, o, cb) => cb(new Error('ENOENT'), '', ''), spawn: () => { throw new Error('不應該啟動子行程'); } };
   const h = createStudioHost({ fs, path, os, cp, hostDir: dir, loraDir: path.join(dir, 'none') });
   // 畫面用的探測不等慢的探測：第一次先回「探測中…」，等背景探測完成後才有具體結果
   const pr0 = await h.handle('studio_probe', { kind: 'lora' });
