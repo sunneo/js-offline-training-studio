@@ -1020,10 +1020,18 @@ function guidedEntryPanel(){
     var pl=document.createElementNS(ns,'polyline');pl.setAttribute('points',pts);pl.setAttribute('fill','none');pl.setAttribute('stroke','var(--ac)');pl.setAttribute('stroke-width','2');svg.appendChild(pl);
     pts.split(' ').forEach(function(q){var c=document.createElementNS(ns,'circle');var xy=q.split(',');c.setAttribute('cx',xy[0]);c.setAttribute('cy',xy[1]);c.setAttribute('r','3');c.setAttribute('fill','var(--ac)');svg.appendChild(c)});
     return svg}
+  /* 引導入口的訓練：開始時間與總步數（算預估剩餘時間用；依已完成的步數與已花的時間推算，會隨速度變動） */
+  var GRUN=null;
+  function etaText(s,rs){
+    if(!GRUN||!GRUN.total||s.state!=='running'||!rs.length)return '';
+    var last=Number(rs[rs.length-1].step)||0;if(last<=0)return '';
+    var m=Math.round(Math.max(0,GRUN.total-last)*(Date.now()-GRUN.t0)/last/60000);
+    return '；預估還要約 '+(m<1?'不到 1':m)+' 分鐘（會依實際速度變動）';
+  }
   function statusText(s){
     if(!s||s.ok===false)return (s&&s.error)||'讀取失敗';
     var rs=s.records||[];
-    return '狀態：'+(s.state||'未知')+'；已記錄 '+rs.length+' 步'+(rs.length?'；'+rs.map(function(r){return '第 '+r.step+' 步損失 '+Number(r.loss).toFixed(4)}).join('，'):'')+(s.error?'；錯誤：'+s.error:'')}
+    return '狀態：'+(s.state||'未知')+'；已記錄 '+rs.length+' 步'+(rs.length?'；'+rs.map(function(r){return '第 '+r.step+' 步損失 '+Number(r.loss).toFixed(4)}).join('，'):'')+etaText(s,rs)+(s.error?'；錯誤：'+s.error:'')}
 
   function step4(){
     if(S.topic==='draw')return step4draw();
@@ -1049,7 +1057,7 @@ function guidedEntryPanel(){
       if(p.startBlocked){msg.textContent=p.startBlocked;return}
       var dv=G.validateJsonl(S.text,p.format);if(!dv.count||dv.errors.length){msg.textContent='資料還沒準備好，請回上一步檢查';return}
       var tok=++S.pollTok,t0=Date.now();startBtn.disabled=true;msg.textContent='送出中…';
-      var nmv=S.name.trim()||('guided_'+p.format+'_'+Date.now().toString(36));var r=await api('POST','/api/llmfull/start',{name:nmv,backend:p.backend,steps:S.steps||p.train.steps,trainText:S.text,moe:(p.moe&&p.routeWired)?p.moe:undefined,coop:{enabled:false,batch:4}});
+      var nmv=S.name.trim()||('guided_'+p.format+'_'+Date.now().toString(36));GRUN={t0:Date.now(),total:Number(S.steps||p.train.steps)||0};var r=await api('POST','/api/llmfull/start',{name:nmv,backend:p.backend,steps:S.steps||p.train.steps,trainText:S.text,moe:(p.moe&&p.routeWired)?p.moe:undefined,coop:{enabled:false,batch:4}});
       if(r.ok===false){msg.textContent=r.error||'開始失敗';startBtn.disabled=false;return}
       msg.textContent='已開始（後端：'+r.backend+'；格式：'+p.formatLabel+'；步數 '+(S.steps||p.train.steps)+(p.routeWired===false?'；專家混合尚未接上訓練路由，這次是一般模型':'')+'）';
       S.run={last:null,wall:null};
@@ -1166,6 +1174,10 @@ function assistantPanel(){
   var log=h('div',{id:'gdAILog',role:'status','aria-live':'polite',style:'margin-top:6px;font-size:13px'});
   body.appendChild(h('div',{'class':'gd-note',text:'助理只會把引導入口填好，等你確認；不會自動開始訓練。'}));
   body.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'資料：'}),pick,h('span',{text:' 或 '}),pickDir]));
+  /* 貼資料夾路徑（桌面版）：只讀已授權的資料夾；讀到的檔案走跟選檔案一樣的路徑 */
+  var pathBox=h('input',{type:'text',id:'gdAIPath',placeholder:'貼上資料夾路徑，例如 C:\\資料\\my_data','aria-label':'資料夾路徑',style:'width:60%'});
+  var pathBtn=h('button',{type:'button',id:'gdAIPathGo',text:'讀取這個資料夾',onclick:function(){readPath()}});
+  body.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'或貼路徑：'}),pathBox,pathBtn]));
   body.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'送出方式：'}),h('label',{'for':'gdAIOff'},[rOff,h('span',{text:' 離線（資料不離開本機）'})]),h('label',{'for':'gdAIOn'},[rOn,h('span',{text:' 線上（送給線上 AI）'})])]));
   body.appendChild(rep);body.appendChild(prev);body.appendChild(consentRow);body.appendChild(txt);body.appendChild(sendBtn);
   body.appendChild(h('div',{},[okBtn,noBtn]));body.appendChild(log);
@@ -1217,6 +1229,18 @@ function assistantPanel(){
   }
   pick.onchange=function(){readFiles(pick.files)};
   pickDir.onchange=function(){readFiles(pickDir.files)};
+  function readPath(){
+    var p=pathBox.value.trim();
+    if(!p){say('請先貼上資料夾路徑。');return}
+    if(typeof window.FaGuideScan!=='function'){say('這個版本不能直接讀路徑。下一步：改按「選資料夾」。');return}
+    say('正在讀取資料夾…');
+    window.FaGuideScan(p).then(function(res){
+      (res.skipped||[]).slice(0,5).forEach(function(s){say('沒有讀：'+s)});
+      var files=(res.files||[]).map(function(x){var bin=atob(x.b64),u=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return new File([u],x.name)});
+      if(!files.length){say('資料夾裡沒有可以讀的檔案。');return}
+      readFiles(files);
+    }).catch(function(e){say((e&&e.message)||String(e))});
+  }
   async function go(text){
     if(AI.busy)return;AI.busy=true;sendBtn.disabled=true;
     try{
