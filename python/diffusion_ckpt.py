@@ -90,7 +90,8 @@ def prefix_sha(path, nbytes):
     return h.hexdigest()
 
 
-def save_ckpt(root, tag, L, opt_state, step, cursor, fp_hash, fp_fields, opt_kind="sgd", lr=0.0, loss_tail=None):
+def save_ckpt(root, tag, L, opt_state, step, cursor, fp_hash, fp_fields, opt_kind="sgd", lr=0.0, loss_tail=None,
+              produced_by_script="diffusion_cpu.py", produced_by_backend="cpu-py"):
     """寫一個完整檢查點到 root/tag。tag 已存在就拒絕覆寫（每個檢查點名稱唯一）。
     欄位對齊 core/checkpoint_core.js 的 makeCheckpoint／validateCkptJson：cursor、rng、optimizer、data_sha256、compat、produced_by。"""
     final = os.path.join(root, tag)
@@ -120,7 +121,7 @@ def save_ckpt(root, tag, L, opt_state, step, cursor, fp_hash, fp_fields, opt_kin
         "optimizer": {"kind": opt_kind, "lr": float(lr), "step": int(step)},
         "data_sha256": cursor["prefix_sha"],     # 資料前綴的雜湊（續訓時比對前 prefix_bytes 位元組）
         "compat": fp_fields,                     # 相容欄位：超參數、形狀、旗標、預測目標、T 與 β、排程
-        "produced_by": {"backend": "cpu-py", "script": "diffusion_cpu.py"},
+        "produced_by": {"backend": produced_by_backend, "script": produced_by_script},
         "loss_tail": [float(x) for x in (loss_tail or [])][-50:], "eval_check": None, "missing_files": [],
         "fingerprint": fp_hash, "names": names,
         "sha256": {fn: sha256_bytes(buf) for fn, buf in files.items()},
