@@ -25,11 +25,11 @@ LEGACY = os.path.join(JS, "tests", "legacy", "diffusion_layerA.legacy.py")
 ADAPTER = os.path.join(HERE, "diffusers_layerA_adapter_port.py")
 
 
-def load_legacy():
+def load_legacy(adapter=ADAPTER):
     spec = importlib.util.spec_from_file_location("layerA_legacy", LEGACY)
     L = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(L)
-    L.D = L.load_impl(ADAPTER)   # 與 main() 相同的載入方式
+    L.D = L.load_impl(adapter)   # 與 main() 相同的載入方式
     return L
 
 
@@ -90,8 +90,10 @@ def t2(L, cfg, P, grid):
     return sum(rels) / len(rels)
 
 
-def t3(L, cfg, P, ddim_steps_list):
-    """與 L.test_mixture_ks 相同的取樣與 KS，只把 DDIM 步數換成本次設定；8 個種子，同樣的參考樣本。"""
+def t3(L, cfg, P, ddim_steps_list, mode="dep"):
+    """與 L.test_mixture_ks 相同的取樣與 KS，只把 DDIM 步數換成本次設定；同樣的參考樣本（iid，n＝2000）。
+    mode="dep"：測試的實際取樣（N_SEEDS_T3 張圖，每張 16 個像素，同張圖的像素相依）。
+    mode="indep"：獨立版本（2000 張圖，每張只取 1 個隨機像素；樣本彼此獨立，邊際分布相同）。"""
     mu, sd = 0.3, 0.05
     betas = L.D.betas_linear(L.T)
     out = {}
@@ -99,9 +101,16 @@ def t3(L, cfg, P, ddim_steps_list):
     for k in ddim_steps_list:
         torch.set_rng_state(rng_after_train)   # 每個步數使用同一組參考樣本
         samples = []
-        for s in range(8):
-            x = L.D.ddim_sample(P, cfg, betas, k, seed=100 + s)
-            samples += x.reshape(-1).tolist()
+        if mode == "dep":
+            for s in range(L.N_SEEDS_T3):
+                x = L.D.ddim_sample(P, cfg, betas, k, seed=100 + s)
+                samples += x.reshape(-1).tolist()
+        else:
+            gp = torch.Generator().manual_seed(77)            # 每張圖取哪個像素（與取樣雜訊的種子分開）
+            n_img = L.N_SEEDS_T3 * 16                          # 2000 張圖 → 2000 個獨立樣本
+            for s in range(n_img):
+                x = L.D.ddim_sample(P, cfg, betas, k, seed=100 + s).reshape(-1)
+                samples.append(float(x[int(torch.randint(0, x.numel(), (1,), generator=gp))]))
         # 參考樣本沿用訓練後的全域亂數狀態（與 legacy test_mixture_ks 相同；不另外重設種子）
         true = (torch.where(torch.rand(len(samples)) < 0.5, -mu, mu) + sd * torch.randn(len(samples))).tolist()
         out[k] = L.ks_stat(samples, true)
@@ -121,10 +130,14 @@ def main():
     ap.add_argument("--net", default="L2d32", choices=["L2d32", "L4d64"])
     ap.add_argument("--only", default="t2,t3", help="t2,t3 或其一")
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--adapter", default=ADAPTER, help="介面卡檔（預設移植版；pip 對照用 diffusers_layerA_adapter_pip.py）")
+    ap.add_argument("--eta", type=float, default=0.0, help="DDIM η（0＝確定性，1＝隨機）")
+    ap.add_argument("--t3-mode", default="dep", choices=["dep", "indep"], help="dep＝測試的相依取樣；indep＝每張圖一個像素的獨立樣本")
     a = ap.parse_args()
     torch.set_num_threads(a.threads)
     os.makedirs(a.out_dir, exist_ok=True)
-    L = load_legacy()
+    L = load_legacy(a.adapter)
+    L.D.ETA = a.eta
     L.T = a.T
     L.LR = a.lr
     L.STEPS_T2, L.STEPS_T3 = a.steps_t2, a.steps_t3
@@ -134,7 +147,8 @@ def main():
     grid = L.GRID if a.T == 100 else [10, 50, 100, 250, 400, 500, 600, 750, 900, 990]   # T=1000 時等比例取點（門檻不變）
     ddim = [int(x) for x in a.ddim.split(",")]
     res = {"name": a.name, "knobs": {"steps_t2": a.steps_t2, "steps_t3": a.steps_t3, "lr": a.lr, "ema": a.ema,
-                                     "ddim": ddim, "T": a.T, "net": a.net, "threads": a.threads},
+                                     "ddim": ddim, "T": a.T, "net": a.net, "threads": a.threads,
+                                     "adapter": os.path.basename(a.adapter), "eta": a.eta},
            "threshold_t2": L.THR_GAUSS_REL, "threshold_t3": L.THR_KS_D, "t2_grid": grid}
     t_start = time.time()
     if "t2" in a.only:
@@ -158,9 +172,10 @@ def main():
 
         torch.manual_seed(3)
         P3 = train_knobs(L, cfg3, draw, a.steps_t3, seed=41, lr=a.lr, ema=a.ema)
-        ks = t3(L, cfg3, P3, ddim)
+        ks = t3(L, cfg3, P3, ddim, mode=a.t3_mode)
         d_by = {str(k): v for k, v in ks.items()}
-        res["t3"] = {"ks_D_by_ddim": d_by, "pass_by_ddim": {str(k): v <= L.THR_KS_D for k, v in ks.items()},
+        res["t3"] = {"mode": a.t3_mode, "n_per_side": L.N_SEEDS_T3 * 16, "ks_D_by_ddim": d_by,
+                     "pass_by_ddim": {str(k): v <= L.THR_KS_D for k, v in ks.items()},
                      "seconds": round(time.time() - t3_start, 1)}
         print("T3", a.name, res["t3"], flush=True)
     with open(os.path.join(a.out_dir, a.name + ".json"), "w", encoding="utf-8") as f:

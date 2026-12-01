@@ -23,6 +23,7 @@ from diffusers_port.pixart_transformer_2d import PixArtTransformer2DModel  # noq
 from diffusers_port.scheduling_ddim import DDIMScheduler  # noqa: E402
 
 EMB = 64   # 與正式訓練的交叉注意力維度相同
+ETA = 0.0  # DDIM 的 η：0＝確定性（預設），1＝隨機（每步加入與 DDPM 相同的變異數）；可由測試 runner 設定
 _REG = {}  # id(第一個參數張量) → 模組；每次 to_params 都建立新模型
 
 
@@ -124,8 +125,9 @@ def ddim_sample(P, cfg, betas, k, seed, tok=None, w=1.0):
     sched = DDIMScheduler(num_train_timesteps=T, trained_betas=betas.numpy(), prediction_type="epsilon",
                           clip_sample=False)
     sched.set_timesteps(k)
+    gs = torch.Generator().manual_seed(seed + 7919)   # η>0 時的每步雜訊（與初始雜訊的種子分開）
     with torch.no_grad():
         for t in sched.timesteps:
             eps = _eps_from_tokens(P, x, int(t), cfg)
-            x = sched.step(eps, t, x, eta=0.0).prev_sample
+            x = sched.step(eps, t, x, eta=ETA, generator=gs).prev_sample
     return x

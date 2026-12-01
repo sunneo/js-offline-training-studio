@@ -53,6 +53,8 @@ THR_FD_ABS = 1e-7           # T5：絕對誤差下限（避免梯度接近 0 時
 THR_POINT_REL = 0.05        # T1：單一資料點，平均相對誤差上限（ε 與 x0 兩種目標）
 THR_GAUSS_REL = 0.05        # T2：高斯資料，平均相對誤差上限（ε 目標）
 THR_KS_D = 0.043            # T3：KS 統計量上限（兩樣本，n＝m＝2000 時 α≈0.05 的臨界值 1.36·√(2/2000)）
+N_SEEDS_T3 = 125            # T3 取樣種子數：每個種子 4×4 的圖有 16 個像素，125×16＝2000，使每側 n＝2000（與門檻的前提一致）。
+                            # 舊版 8 種子（n＝128）的結果保留於 PLAN P7「三層證明表」作對照，不再用來判定。
 STEPS_T1 = 2000
 STEPS_T2 = 2000
 STEPS_T3 = 3000
@@ -283,13 +285,13 @@ def test_mixture_ks():
     # 取樣：DDIM η＝0、20 步，從標準常態開始；舊實作 ddim_sample 回傳最後的 x0 估計（N×pd）。
     betas = D.betas_linear(T)
     samples = []
-    for s in range(8):
+    for s in range(N_SEEDS_T3):
         x = D.ddim_sample(P, cfg, betas, 20, seed=100 + s)
         samples += x.reshape(-1).tolist()
     true = (torch.where(torch.rand(len(samples)) < 0.5, -mu, mu) + sd * torch.randn(len(samples))).tolist()
     d = ks_stat(samples, true)
     return {"id": "T3_mixture_ks", "pass": d <= THR_KS_D, "ks_D": d, "threshold": THR_KS_D, "n_per_side": len(samples),
-            "steps": STEPS_T3, "note": "樣本來自同一批 8 張圖的各 patch 像素，彼此不獨立；臨界值只是參考。"}
+            "steps": STEPS_T3, "note": "樣本來自 N_SEEDS_T3 張取樣圖的各像素，同一張圖內的像素彼此不獨立；每側 n＝N_SEEDS_T3×16＝2000，與門檻的前提一致。"}
 
 
 def main(argv=None):
