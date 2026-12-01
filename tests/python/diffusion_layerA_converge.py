@@ -26,8 +26,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 JS = os.path.normpath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, os.path.join(JS, "python", "vendor"))
 
-from diffusers_port.pixart_transformer_2d import PixArtTransformer2DModel  # noqa: E402
-from diffusers_port.scheduling_ddim import DDIMScheduler  # noqa: E402
+# --impl port（預設）：vendor 移植版；--impl pip：pip 安裝的 diffusers 0.35.2（對照用，數學與介面相同）。
+IMPL = sys.argv[sys.argv.index("--impl") + 1] if "--impl" in sys.argv else "port"
+if IMPL == "pip":
+    from diffusers.models import PixArtTransformer2DModel  # noqa: E402  (pip diffusers 0.35.2)
+    from diffusers import DDIMScheduler  # noqa: E402  (pip diffusers 0.35.2)
+else:
+    from diffusers_port.pixart_transformer_2d import PixArtTransformer2DModel  # noqa: E402
+    from diffusers_port.scheduling_ddim import DDIMScheduler  # noqa: E402
 from diffusers.optimization import get_scheduler  # noqa: E402  (pip 0.35.2；測試用)
 
 EMB = 64
@@ -164,7 +170,7 @@ def with_weights(m, params, values, fn):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", required=True, choices=["T2", "T3"])
-    ap.add_argument("--sched", default="const", choices=["const", "cosine"])
+    ap.add_argument("--sched", default="const", choices=["const", "cosine", "constwarm"])
     ap.add_argument("--warmup", type=int, default=0)
     ap.add_argument("--total", type=int, required=True)
     ap.add_argument("--snapshots", required=True)
@@ -176,7 +182,13 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--name", required=True)
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--impl", default="port", choices=["port", "pip"], help="port＝vendor 移植版（預設）；pip＝pip 版 diffusers 對照")
     ap.add_argument("--stop-at-last", action="store_true", help="到最後一個快照就停止（排程仍以 --total 計算，與長跑相同）")
+    ap.add_argument("--batch", type=int, default=B, help="訓練批次大小（預設 16）")
+    ap.add_argument("--clip", type=float, default=0.0, help="梯度裁剪的最大範數（0＝不裁剪）")
+    ap.add_argument("--ema2", type=float, default=0.9999, help="第二組 EMA 的衰減（另外記錄，與 0.999 並列）")
+    ap.add_argument("--wd", type=float, default=0.0, help="AdamW 權重衰減（0＝與原本的 Adam 完全相同）")
+    ap.add_argument("--eps", type=float, default=1e-8, help="Adam／AdamW 的 eps（預設 1e-8 與 torch 相同）")
     a = ap.parse_args()
     torch.set_num_threads(a.threads)
     run_dir = os.path.join(a.out, a.name)
@@ -191,32 +203,39 @@ def main():
     torch.manual_seed(seed * 7919 + 1)   # 訓練的亂數流（資料抽樣、時間步、雜訊）由種子決定
     m.train()
     params = list(m.parameters())
-    opt = torch.optim.Adam(params, lr=a.lr)
+    opt = torch.optim.AdamW(params, lr=a.lr, betas=(0.9, 0.999), eps=a.eps, weight_decay=a.wd)
     sched = None
     if a.sched == "cosine":
         sched = get_scheduler("cosine", optimizer=opt, num_warmup_steps=a.warmup, num_training_steps=a.total)
+    elif a.sched == "constwarm":
+        sched = get_scheduler("constant_with_warmup", optimizer=opt, num_warmup_steps=a.warmup, num_training_steps=a.total)
     ema = [p.detach().clone() for p in params]
+    ema2 = [p.detach().clone() for p in params]
+    bsz = a.batch
     ab = abar()
     results = []
     t0 = time.time()
     log = open(os.path.join(run_dir, "train_log.jsonl"), "a", encoding="utf-8")
     for step in range(1, a.total + 1):
-        x0 = draw(B)
-        t = torch.randint(1, T, (B,))
+        x0 = draw(bsz)
+        t = torch.randint(1, T, (bsz,))
         eps = torch.randn_like(x0)
-        a_bar = ab[t].float().view(B, 1, 1)
-        s_bar = (1 - ab[t]).float().view(B, 1, 1)
+        a_bar = ab[t].float().view(bsz, 1, 1)
+        s_bar = (1 - ab[t]).float().view(bsz, 1, 1)
         xt = a_bar.sqrt() * x0 + s_bar.sqrt() * eps
         out = eps_fn(m, xt, t)
         loss = ((out - eps) ** 2).mean()
         opt.zero_grad(set_to_none=True)
         loss.backward()
+        if a.clip > 0:
+            torch.nn.utils.clip_grad_norm_(params, a.clip)
         opt.step()
         if sched is not None:
             sched.step()
         with torch.no_grad():
-            for e, p in zip(ema, params):
+            for e, e2, p in zip(ema, ema2, params):
                 e.mul_(EMA_DECAY).add_(p.detach(), alpha=1 - EMA_DECAY)
+                e2.mul_(a.ema2).add_(p.detach(), alpha=1 - a.ema2)
         if step % 1000 == 0:
             log.write(json.dumps({"step": step, "loss": round(float(loss.item()), 6),
                                   "lr": float(opt.param_groups[0]["lr"]), "sec": round(time.time() - t0, 1)}) + "\n")
@@ -226,15 +245,17 @@ def main():
             with torch.no_grad():
                 raw_metric = evaluate(m)
                 ema_metric = with_weights(m, params, ema, evaluate)
+                ema2_metric = with_weights(m, params, ema2, evaluate)
             m.train()
-            torch.save({"step": step, "model": m.state_dict(), "ema": ema, "opt": opt.state_dict(),
+            torch.save({"step": step, "model": m.state_dict(), "ema": ema, "ema2": ema2, "opt": opt.state_dict(),
                         "sched": sched.state_dict() if sched is not None else None,
                         "cfg": vars(a)}, os.path.join(run_dir, f"step{step:08d}.pt"))
-            results.append({"step": step, "raw": raw_metric, "ema": ema_metric, "sec": round(time.time() - t0, 1)})
+            results.append({"step": step, "raw": raw_metric, "ema": ema_metric, "ema2": ema2_metric,
+                            "sec": round(time.time() - t0, 1)})
             with open(os.path.join(run_dir, "results.json"), "w", encoding="utf-8") as f:
                 json.dump({"name": a.name, "cfg": vars(a), "target": a.target, "threshold": THR[a.target],
                            "points": results}, f, ensure_ascii=False, indent=1)
-            print(f"[{a.name}] step {step}: {json.dumps({'raw': raw_metric, 'ema': ema_metric})}", flush=True)
+            print(f"[{a.name}] step {step}: {json.dumps({'raw': raw_metric, 'ema': ema_metric, 'ema2': ema2_metric})}", flush=True)
             if a.stop_at_last and step == snaps[-1]:
                 break
     log.close()
