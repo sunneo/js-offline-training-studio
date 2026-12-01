@@ -1021,6 +1021,49 @@ function guidedEntryPanel(){
     var pl=document.createElementNS(ns,'polyline');pl.setAttribute('points',pts);pl.setAttribute('fill','none');pl.setAttribute('stroke','var(--ac)');pl.setAttribute('stroke-width','2');svg.appendChild(pl);
     pts.split(' ').forEach(function(q){var c=document.createElementNS(ns,'circle');var xy=q.split(',');c.setAttribute('cx',xy[0]);c.setAttribute('cy',xy[1]);c.setAttribute('r','3');c.setAttribute('fill','var(--ac)');svg.appendChild(c)});
     return svg}
+  /* LOGVIEW-BEGIN：訓練日誌的虛擬列表。固定行高（18px），只渲染可見範圍加上下各 12 行的緩衝；
+     記憶體存全部行（只供匯出）。append 只排隊，每個畫面最多處理一次（requestAnimationFrame 節流）。
+     使用者往上捲就暫停自動捲到底，顯示「回到最新（N 行新）」；捲回底部或按按鈕就繼續跟著。 */
+  function LogView(height){
+    var ROW=18,BUF=12,lines=[],pending=[],raf=0,following=true,newSince=0;
+    var view=document.createElement('div'),spacer=document.createElement('div'),rows=document.createElement('div'),jump=document.createElement('button');
+    view.setAttribute('role','log');view.setAttribute('aria-live','off');
+    view.style.cssText='position:relative;overflow:auto;height:'+(height||220)+'px;border:1px solid #888;font:12px/18px monospace;background:var(--bg)';
+    spacer.style.cssText='position:relative;width:100%;height:0';
+    rows.style.cssText='position:absolute;left:0;right:0;top:0';
+    spacer.appendChild(rows);view.appendChild(spacer);
+    jump.type='button';jump.style.display='none';jump.textContent='回到最新';
+    var root=document.createElement('div');root.appendChild(view);root.appendChild(jump);
+    var pool=[];
+    function atBottom(){return view.scrollTop+view.clientHeight>=lines.length*ROW-ROW*2}
+    function paint(){
+      raf=0;
+      var top=view.scrollTop,vh=view.clientHeight||1;
+      var first=Math.max(0,Math.floor(top/ROW)-BUF),last=Math.min(lines.length,Math.ceil((top+vh)/ROW)+BUF);
+      while(rows.firstChild)pool.push(rows.removeChild(rows.firstChild));
+      for(var i=first;i<last;i++){var el=pool.pop()||document.createElement('div');el.style.cssText='position:absolute;left:8px;right:8px;height:18px;top:'+(i*ROW)+'px;white-space:pre;overflow:hidden';el.textContent=lines[i];rows.appendChild(el)}
+      jump.style.display=following?'none':'';if(!following)jump.textContent='回到最新（'+newSince+' 行新）';
+    }
+    function flush(){
+      var n=pending.length;
+      if(n){for(var i=0;i<n;i++)lines.push(pending[i]);pending.length=0;spacer.style.height=(lines.length*ROW)+'px';if(following)view.scrollTop=lines.length*ROW;else newSince+=n}
+      paint();
+    }
+    function schedule(){if(!raf)raf=requestAnimationFrame(flush)}
+    view.addEventListener('scroll',function(){var b=atBottom();if(b)newSince=0;following=b;schedule()});
+    jump.addEventListener('click',function(){following=true;newSince=0;view.scrollTop=lines.length*ROW;schedule()});
+    return {
+      element:root,
+      append:function(arr){if(!arr)return;for(var i=0;i<arr.length;i++)pending.push(String(arr[i]));schedule()},
+      count:function(){return lines.length},
+      exportText:function(){return lines.join('\n')},
+      clear:function(){lines.length=0;pending.length=0;newSince=0;following=true;spacer.style.height='0px';rows.textContent='';schedule()},
+      following:function(){return following},
+      rowNodes:function(){return rows.childNodes.length}
+    };
+  }
+  window.FaLogView=LogView;
+  /* LOGVIEW-END */
   /* 引導入口的訓練：開始時間與總步數（算預估剩餘時間用；依已完成的步數與已花的時間推算，會隨速度變動） */
   var GRUN=null;
   /* 上一次的訓練設定（一鍵續訓用：同樣的內容加上 resume:true，名稱不變，從檢查點接著跑） */
@@ -1051,15 +1094,32 @@ function guidedEntryPanel(){
     if(p.startBlocked)wrap.appendChild(h('div',{'class':'warn',text:p.startBlocked}));
     wrap.appendChild(h('div',{'class':'gd-nav'},[h('button',{type:'button',text:'上一步',onclick:prev}),startBtn]));
     var msg=h('div',{id:'gdMsg','class':'gd-note'}),stat=h('div',{id:'gdStatus','class':'gd-status',role:'status','aria-live':'polite'}),curve=h('div',{});
-    out.appendChild(msg);out.appendChild(stat);out.appendChild(curve);wrap.appendChild(out);
-    function show(s,wall){stat.textContent=statusText(s);curve.textContent='';var sv=lossCurve((s&&s.records)||[]);if(sv){curve.appendChild(h('div',{'class':'gd-note',text:'損失曲線（越低越好）'}));curve.appendChild(sv)}
-      var rs=(s&&s.records)||[];if(rs.length){var t=h('div',{'class':'gd-note'});t.textContent=rs.map(function(r){return '第 '+r.step+' 步：損失 '+Number(r.loss).toFixed(4)+(typeof r.ms==='number'?'，'+r.ms.toFixed(1)+' 毫秒':'')}).join('\n');t.style.whiteSpace='pre-wrap';curve.appendChild(t)}
+    /* 摘要列固定在上方（不隨日誌捲動）；日誌用虛擬列表；舊的整頁列出只留在匯出 */
+    stat.style.cssText='position:sticky;top:0;z-index:1;background:var(--bg);padding:4px 0';
+    var logv=LogView(220),seenMax=0,seenRecs=[];
+    function downloadLog(){var b=new Blob([logv.exportText()+'\n'],{type:'text/plain;charset=utf-8'});var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=((GLAST&&GLAST.body.name)||'training')+'_log.txt';document.body.appendChild(a);a.click();setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},1000)}
+    out.appendChild(msg);out.appendChild(stat);out.appendChild(curve);
+    out.appendChild(h('div',{'class':'gd-line'},[h('button',{type:'button',text:'匯出日誌（下載）',onclick:downloadLog})]));
+    out.appendChild(logv.element);wrap.appendChild(out);
+    function show(s,wall){
+      var rs=(s&&s.records)||[];
+      /* 只追加沒看過的步（依步數）。伺服器每次只給最近 500 筆，兩次輪詢之間漏掉的步不會補（只影響顯示；匯出的是實際看過的全部） */
+      var fresh=[];rs.forEach(function(r){var k=Number(r.step);if(k>seenMax){seenMax=k;seenRecs.push({step:k,loss:Number(r.loss)});fresh.push('第 '+k+' 步：損失 '+Number(r.loss).toFixed(4)+(typeof r.ms==='number'?'，'+r.ms.toFixed(1)+' 毫秒':''))}});
+      if(fresh.length)logv.append(fresh);
+      /* 摘要列（固定在上方）：狀態、步數（與總步數）、最後損失、預估剩餘時間 */
+      var last=seenRecs.length?seenRecs[seenRecs.length-1]:null;
+      stat.textContent='狀態：'+((s&&s.state)||'未知')+'；已記錄 '+seenRecs.length+' 步'+(last?'；步數 '+last.step+(GRUN&&GRUN.total?' / '+GRUN.total:'')+'；最後損失 '+last.loss.toFixed(4):'')+etaText(s||{},rs)+(s&&s.error?'；錯誤：'+s.error:'');
+      /* 損失曲線：降採樣到最多 300 個點，DOM 節點數有上限 */
+      curve.textContent='';var step=Math.max(1,Math.ceil(seenRecs.length/300)),ds=[];
+      for(var i=0;i<seenRecs.length;i+=step)ds.push({loss:seenRecs[i].loss});
+      if(seenRecs.length&&(seenRecs.length-1)%step!==0)ds.push({loss:seenRecs[seenRecs.length-1].loss});
+      var sv=lossCurve(ds);if(sv){curve.appendChild(h('div',{'class':'gd-note',text:'損失曲線（越低越好；共 '+seenRecs.length+' 步，最多畫 300 點）'}));curve.appendChild(sv)}
       if(wall!=null)curve.appendChild(h('div',{'class':'gd-note',text:'這次實際用時（這台）：'+(wall/1000).toFixed(1)+' 秒'}))}
     if(S.run)show(S.run.last,S.run.wall);
     async function start(){
       if(p.startBlocked){msg.textContent=p.startBlocked;return}
       var dv=G.validateJsonl(S.text,p.format);if(!dv.count||dv.errors.length){msg.textContent='資料還沒準備好，請回上一步檢查';return}
-      var tok=++S.pollTok,t0=Date.now();startBtn.disabled=true;msg.textContent='送出中…';
+      var tok=++S.pollTok,t0=Date.now();startBtn.disabled=true;msg.textContent='送出中…';seenMax=0;seenRecs.length=0;logv.clear();
       var nmv=S.name.trim()||('guided_'+p.format+'_'+Date.now().toString(36));var body={name:nmv,backend:p.backend,steps:S.steps||p.train.steps,trainText:S.text,moe:(p.moe&&p.routeWired)?p.moe:undefined,coop:{enabled:false,batch:4}};GRUN={t0:Date.now(),total:Number(S.steps||p.train.steps)||0};GLAST={body:body,format:p.format};var r=await api('POST','/api/llmfull/start',body);
       if(r.ok===false){msg.textContent=r.error||'開始失敗';startBtn.disabled=false;return}
       msg.textContent='已開始（後端：'+r.backend+'；格式：'+p.formatLabel+'；步數 '+(S.steps||p.train.steps)+(p.routeWired===false?'；專家混合尚未接上訓練路由，這次是一般模型':'')+'）';
