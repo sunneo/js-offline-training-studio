@@ -729,7 +729,7 @@
                             if (backend === 'js-gpu') {
                                 if (gpuBroken()) gpuNote = '先前 GPU 移植版失敗過，已永久退回 CPU 移植版：' + gpuBroken();
                                 else if (!DCo.gpuAvailable()) gpuNote = '這個環境沒有載入 GPU 移植版模組';
-                                else { const G = h.llmFullGpu ? await h.llmFullGpu() : null; if (!G || !G.device) gpuNote = (G && G.reason) || '這個環境沒有 WebGPU 裝置（需要在渲染行程裡執行）'; else gpu = { dev: G.device, nn: G.nn }; }
+                                else { const G = h.llmFullGpu ? await h.llmFullGpu() : null; if (!G || !G.device) gpuNote = (G && G.reason) || '這個環境沒有 WebGPU 裝置（需要在渲染行程裡執行）'; else gpu = { dev: G.device }; }
                                 if (!gpu) { DF.gpuFallback = gpuNote; }
                             }
                             if ((resumeFrom || ckptAt.length) && !h.desktop) return bad(400, NOT_DESKTOP);
@@ -751,22 +751,22 @@
                             DF.state = 'running'; DF.backend = backend; DF.name = name; DF.jobId = null; reset(); DF.gpuFallback = backend === 'js-gpu' && !gpu ? gpuNote : null;
                             const every = h.desktop ? Math.max(1, Math.floor(target / 10)) : 0;
                             const saveCkpt = async (tag) => {
+                                if (gpu) await DCo.gpuSync(tr, gpu);
                                 const pk = DCo.packCkpt(tr, fieldsJ, null), files = {}; Object.keys(pk.files).forEach((fn) => { files[fn] = b64enc(pk.files[fn]); });
                                 const w = await callHost('studio_diffusion_ckpt_write', { name: name, tag: tag, ckpt: pk.ckpt, files: files }, 120000);
                                 if (w.ok === false) throw new Error('存檢查點失敗：' + w.error);
                                 if (w.dir) DF.ckptDir = String(w.dir).replace(/[\\/][^\\/]*$/, '');
                             };
                             DF.run = (async () => {
-                                for (let k = tr.step; k < target; k++) {
+                                while (tr.step < target) {
                                     const t0 = Date.now(); let r;
                                     if (gpu) {
-                                        const before = tr.opt.t;
                                         try { r = await DCo.trainStepGpu(tr, gpu); }
                                         catch (e) {
-                                            // GPU 失敗：永久退回 CPU 移植版。更新階段才失敗（優化器步數已動）狀態不一致，不能繼續，直接報錯
-                                            gpuMarkBroken(String((e && e.message) || e)); DF.gpuFallback = gpuBroken(); gpu = null;
-                                            if (tr.opt.t !== before) throw new Error('GPU 步驟在更新階段失敗，狀態不一致，已停止（之後都用 CPU 移植版）：' + S.diffusionGpuBroken);
-                                            log('擴散（js-gpu）失敗，永久退回 CPU 移植版：' + S.diffusionGpuBroken, { level: 'warn' });
+                                            // GPU 失敗：永久退回 CPU 移植版。主機狀態退回上次 sync 的快照，那幾步在 CPU 重跑（記錄也截回）
+                                            gpuMarkBroken(String((e && e.message) || e)); DF.gpuFallback = gpuBroken();
+                                            const back = DCo.gpuRestore(tr, gpu); gpu = null; DF.records = DF.records.filter((x) => x.step <= back);
+                                            log('擴散（js-gpu）失敗，永久退回 CPU 移植版（從第 ' + back + ' 步重跑）：' + DF.gpuFallback, { level: 'warn' });
                                             r = DCo.trainStep(tr);
                                         }
                                     } else r = DCo.trainStep(tr);
@@ -775,6 +775,7 @@
                                     await new Promise((res) => setTimeout(res, 0));   // 讓出事件圈，狀態查詢才能回應
                                 }
                                 // 訓練後用 EMA 權重（diffusers 官方範例的取樣慣例）取樣：DDIM 十步；有文字就對每個訓練描述各畫 sampleN 張（引導係數 guidance），沒有文字就畫 sampleN 張不依文字的
+                                if (gpu) await DCo.gpuSync(tr, gpu);
                                 const sm = DCo.sample(tr.ema.shadow, spec.cfg, { steps: 10, n: sampleN, seed: 3, guidance: guidance, prompts: promptToks, pred: spec.pred });
                                 DF.samples = normSamples(Object.assign({}, sm, { groups: sm.groups }), promptCaps); DF.samples.guidance = textCond ? guidance : null;
                                 DF.W = tr.ema.shadow; DF.state = 'done';

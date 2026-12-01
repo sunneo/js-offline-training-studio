@@ -49,4 +49,11 @@ assert.throws(() => DP.restoreInto(mk(), bad, fields), /sha256/);
 assert.strictEqual(DP.fingerprintHash(fields), DP.fingerprintHash(JSON.parse(JSON.stringify(fields))));
 // 5. checkpoint_core 接受版本 2 的擴散檢查點
 assert.ok(CK.validateCkptJson(pack.ckpt).ok, '通用驗證應接受擴散 v2：' + JSON.stringify(CK.validateCkptJson(pack.ckpt)));
+// 6. GPU 失敗退回：主機狀態的步數與計數退回上次 sync 的快照，之後 CPU 重跑與一次跑完逐位相同（隨機只由 seed 與步數決定）
+const Rr = mk(); for (let i = 0; i < 2; i++) DP.trainStep(Rr); const snapW = DP.packCkpt(Rr, fields, null);
+const Rg = mk(); DP.restoreInto(Rg, snapW, fields); for (let i = 0; i < 3; i++) DP.trainStep(Rg);   // 模擬「GPU 多跑了幾步但主機狀態只到第 2 步」
+const gp = { snap: { step: 2, optT: 2, emaStep: 2, curDecay: Rg.ema.curDecay, lossTail: [] }, stepper: { destroy() { this.d = true; } } };
+const Rs = mk(); DP.restoreInto(Rs, snapW, fields); Rs.step = 5; Rs.opt.t = 5; Rs.ema.optimizationStep = 5;
+assert.strictEqual(DP.gpuRestore(Rs, gp), 2); assert.ok(gp.stepper === null && Rs.opt.t === 2 && Rs.ema.optimizationStep === 2);
+const x1 = DP.trainStep(Rs), y1 = DP.trainStep(Rr); assert.strictEqual(x1.loss, y1.loss, '退回後重跑應與不中斷相同');
 console.log('擴散移植版產品路徑：訓練（' + first.toFixed(3) + ' → ' + last.toFixed(3) + '）、取樣、引導、檢查點 v2、續訓一致、指紋拒絕、舊版辨認 通過');

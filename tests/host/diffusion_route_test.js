@@ -83,7 +83,7 @@ function mk(hostOps, extra) {
   const tg1 = mk({}); r = await tg1.req('POST', '/api/diffusion/start', { name: 'g1', backend: 'js-gpu', steps: 2 });
   let sg = await runTo(tg1);
   check('js-gpu 沒有 WebGPU 裝置：照 CPU 移植版跑完，頁面據實標示退回與原因', r.j && r.j.started === true && r.j.backend === 'js-gpu' && /處理器（JS，Float64；GPU 失敗後永久退回/.test(r.j.device) && sg.state === 'done' && sg.records.length === 2 && /WebGPU/.test(sg.gpuFallback || ''), { r: r.j, sg: sg.gpuFallback, err: sg.error });
-  let prefs = {}; const boom = { llmFullGpu: async () => ({ device: {}, nn: { runWgsl: async () => { throw new Error('模擬的 GPU 執行失敗'); } } }), prefsGet: () => prefs, prefsSet: (o) => { prefs = o; } };
+  let prefs = {}; const boom = { llmFullGpu: async () => ({ device: { createBuffer: () => { throw new Error('模擬的 GPU 執行失敗'); } } }), prefsGet: () => prefs, prefsSet: (o) => { prefs = o; } };
   const tg2 = mk({}, boom); r = await tg2.req('POST', '/api/diffusion/start', { name: 'g2', backend: 'js-gpu', steps: 3 });
   sg = await runTo(tg2);
   check('js-gpu 第一步 GPU 失敗：永久退回 CPU 移植版，3 步跑完，記進偏好', sg.state === 'done' && sg.records.length === 3 && /模擬的 GPU 執行失敗/.test(sg.gpuFallback || '') && /模擬的 GPU 執行失敗/.test(prefs.diffusionGpuBroken || ''), { sg: sg.gpuFallback, err: sg.error, prefs });
