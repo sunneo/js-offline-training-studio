@@ -24,7 +24,7 @@ function runPixelCheck(entries, root, cfg) {
   entries.forEach((e, i) => { if (e.exists && e.bytes && !e.outside) idx.push(i); });
   if (!idx.length) return { status: 'pil', reason: '' };
   try {
-    const out = execFileSync(py, [DECODE_SCRIPT], {
+    const out = execFileSync(py, [DECODE_SCRIPT], { windowsHide: true,
       input: JSON.stringify({ files: idx.map((i) => path.join(root, entries[i].image)), pixels: !!cfg.pixels }),
       cwd: os.tmpdir(), maxBuffer: 512 * 1024 * 1024, timeout: 600000, encoding: 'utf8',
     });
