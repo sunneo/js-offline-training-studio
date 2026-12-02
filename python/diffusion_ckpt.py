@@ -91,7 +91,7 @@ def prefix_sha(path, nbytes):
 
 
 def save_ckpt(root, tag, L, opt_state, step, cursor, fp_hash, fp_fields, opt_kind="sgd", lr=0.0, loss_tail=None,
-              produced_by_script="diffusion_cpu.py", produced_by_backend="cpu-py"):
+              produced_by_script="diffusion_cpu.py", produced_by_backend="cpu-py", extra=None):
     """寫一個完整檢查點到 root/tag。tag 已存在就拒絕覆寫（每個檢查點名稱唯一）。
     欄位對齊 core/checkpoint_core.js 的 makeCheckpoint／validateCkptJson：cursor、rng、optimizer、data_sha256、compat、produced_by。"""
     final = os.path.join(root, tag)
@@ -126,6 +126,7 @@ def save_ckpt(root, tag, L, opt_state, step, cursor, fp_hash, fp_fields, opt_kin
         "fingerprint": fp_hash, "names": names,
         "sha256": {fn: sha256_bytes(buf) for fn, buf in files.items()},
     }
+    ck.update(extra or {})       # 例如文字條件的詞表（text_vocab、text_L）；詞表的雜湊已在 fp_fields 內
     with open(os.path.join(tmp, "ckpt.json"), "w", encoding="utf-8") as f:
         json.dump(ck, f, ensure_ascii=False, indent=1)
         f.flush()
