@@ -141,7 +141,33 @@ t('摘要：檔名極長時仍不超過 2000 字（截斷並註明）', () => {
 
 t('摘要：沒有問題時只回一行', () => {
   const s = D.summarize(D.validate([E('a.png', uniq(png(64, 64), 1))]));
-  assert.strictEqual(s, '資料驗證：共 1 筆（train 1 / tune 0 / final 0），可用 1 筆，沒有問題。');
+  assert.strictEqual(s, '資料驗證：共 1 筆（train 1 / tune 0 / final 0），可用 1 筆；未解碼驗證（未要求像素解碼，只做表頭檢查），沒有問題。');
+});
+
+t('摘要：Python 跳過時明寫「未解碼驗證」與原因；PIL 通過時寫已完整解碼', () => {
+  const skipped = D.summarize(D.validate([E('a.png', uniq(png(64, 64), 1))], { pixelStatus: 'skipped', pixelReason: '找不到 Python' }));
+  assert.ok(skipped.indexOf('未解碼驗證（找不到 Python，只做表頭檢查）') >= 0, skipped);
+  const pil = D.summarize(D.validate([E('a.png', uniq(png(64, 64), 1))], { pixelStatus: 'pil' }));
+  assert.ok(pil.indexOf('像素已用 PIL 完整解碼檢查') >= 0 && pil.indexOf('未解碼') < 0, pil);
+});
+
+t('像素：PIL 解碼失敗（image_decode_failed）；解碼後尺寸與表頭不符（image_dims_mismatch）；PIL 結果優先於表頭', () => {
+  const bad = D.validate([E('cut.jpg', uniq(jpeg(64, 64), 1), { pixel: { ok: false, error: 'OSError: truncated' } })], { pixelStatus: 'pil' });
+  assert.deepStrictEqual(bad.problems.map((p) => p.code), ['image_decode_failed']);
+  const mism = D.validate([E('m.png', uniq(png(64, 64), 2), { pixel: { ok: true, w: 48, h: 64 } })], { pixelStatus: 'pil' });
+  assert.deepStrictEqual(mism.problems.map((p) => p.code), ['image_dims_mismatch']);
+  // 表頭看不懂但 PIL 能解：不算無法解碼
+  const pilOk = D.validate([E('odd.bin', new Uint8Array(200).fill(3), { pixel: { ok: true, w: 64, h: 64 } })], { pixelStatus: 'pil' });
+  assert.strictEqual(pilOk.problems.length, 0);
+});
+
+t('像素：decodeFromPixel 還原 RGB；缺資料回傳 null', () => {
+  const rgb = Buffer.from([255, 0, 0, 0, 255, 0]);
+  const px = D.decodeFromPixel({ pixel: { ok: true, w: 2, h: 1, rgb_b64: rgb.toString('base64') } });
+  assert.deepStrictEqual([px.w, px.h, px.channels], [2, 1, 3]);
+  assert.deepStrictEqual(Array.from(px.data), [255, 0, 0, 0, 255, 0]);
+  assert.strictEqual(D.decodeFromPixel({ pixel: { ok: true, w: 2, h: 1 } }), null);
+  assert.strictEqual(D.decodeFromPixel({}), null);
 });
 
 t('轉接：最近鄰縮放、值域 −0.5..0.5、留出組分桶、解碼失敗略過', () => {
@@ -162,7 +188,11 @@ t('轉接：最近鄰縮放、值域 −0.5..0.5、留出組分桶、解碼失�
   assert.strictEqual(out.train.imgs[0][1], -0.5);
   assert.strictEqual(out.tune.files[0], 'k.png');
   assert.deepStrictEqual(out.skipped, [{ file: 'bad.png', reason: '像素解碼失敗' }]);
-  assert.strictEqual(D.toTrainSet(ok, {}).error, '缺少 decode 函式');
+  assert.strictEqual(D.toTrainSet(ok, { decode: 'not a function' }).error, '缺少 decode 函式');
+  // 沒給 decode 時預設取 PIL 的 RGB；這三列都沒有 pixel 資料，全部略過
+  const dflt = D.toTrainSet(ok, { H: 2, W: 2 });
+  assert.strictEqual(dflt.train.imgs.length, 0);
+  assert.strictEqual(dflt.skipped.length, 3);
 });
 
 t('轉接：縮放取樣點與 image_prep_core 的最近鄰一致（4×4 → 2×2 取 (0,0),(0,2),(2,0),(2,2)）', () => {
@@ -209,6 +239,40 @@ t('資料夾：不存在的資料夾回傳 folder_missing（不拋出）', () =>
   const r = IO.loadFolder(path.join(os.tmpdir(), 'no-such-dir-' + Date.now()));
   assert.deepStrictEqual(r.byCode, { folder_missing: 1 });
   assert.strictEqual(r.valid, 0);
+});
+
+t('像素（資料夾）：指定的 Python 不存在 → pixelCheck＝skipped，摘要寫未解碼驗證，不拋出', () => {
+  const dir = tmpdir();
+  try {
+    fs.writeFileSync(path.join(dir, 'a.png'), uniq(png(64, 64), 1));
+    const r = IO.loadFolder(dir, { pixelCheck: { python: path.join(dir, 'no-such-python.exe'), pixels: false } });
+    assert.strictEqual(r.pixelCheck, 'skipped');
+    assert.ok(r.pixelReason.indexOf('找不到 Python') >= 0);
+    assert.ok(D.summarize(r).indexOf('未解碼驗證') >= 0);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// 真 PIL 測試：只有設定 FA_PYTHON（指向有 PIL 的 python）才跑；否則列為 SKIP，不計入通過數
+const PY = process.env.FA_PYTHON;
+if (!PY) console.log('SKIP 像素（真 PIL）：未設定 FA_PYTHON（不計入通過數）');
+if (PY) t('像素（真 PIL）：完整解碼通過、截斷的 jpg 抓出 image_decode_failed、RGB 還原長度正確', () => {
+  const { spawnSync } = require('child_process');
+  const dir = tmpdir();
+  try {
+    const mk = spawnSync(PY, ['-c', 'import sys\nfrom PIL import Image\nd=sys.argv[1]\nImage.new("RGB",(64,48),(255,0,0)).save(d+"/ok.png")\nImage.new("RGB",(64,64),(0,255,0)).save(d+"/full.jpg",quality=90)\n', dir], { encoding: 'utf8' });
+    assert.strictEqual(mk.status, 0, mk.stderr);
+    const full = fs.readFileSync(path.join(dir, 'full.jpg'));
+    fs.writeFileSync(path.join(dir, 'cut.jpg'), full.subarray(0, Math.floor(full.length / 2)));
+    fs.writeFileSync(path.join(dir, 'pairs.jsonl'), ['ok.png', 'full.jpg', 'cut.jpg'].map((f, i) => JSON.stringify({ image: f, text: 'x' + i })).join('\n'));
+    const r = IO.loadFolder(dir, { pixelCheck: { python: PY, pixels: true } });
+    assert.strictEqual(r.pixelCheck, 'pil');
+    assert.deepStrictEqual(r.byCode, { image_decode_failed: 1 }, JSON.stringify(r.problems));
+    assert.deepStrictEqual(r.okEntries.map((e) => e.image).sort(), ['full.jpg', 'ok.png']);
+    const px = D.decodeFromPixel(r.okEntries.find((e) => e.image === 'ok.png'));
+    assert.deepStrictEqual([px.w, px.h], [64, 48]);
+    assert.strictEqual(px.data.length, 64 * 48 * 3);
+    assert.strictEqual(px.data[0], 255);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 let pass = 0;

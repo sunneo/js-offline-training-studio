@@ -128,15 +128,24 @@ function validate(entries, options) {
       else if (!e.bytes) own.push(prob('image_undecodable', img, '讀取失敗：' + clip(e.readError || '未知', 80)));
       else {
         const hdr = parseHeader(e.bytes);
-        if (!hdr) own.push(prob('image_undecodable', img, '表頭無法辨識（非支援格式或已損毀）'));
-        else {
-          const shortSide = Math.min(hdr.w, hdr.h), longSide = Math.max(hdr.w, hdr.h);
-          if (shortSide < o.minSide) own.push(prob('image_too_small', img, hdr.w + '×' + hdr.h + '，最短邊需 ≥ ' + o.minSide));
-          if (longSide > o.maxSide) own.push(prob('image_too_large', img, hdr.w + '×' + hdr.h + '，最長邊需 ≤ ' + o.maxSide));
+        const px = e.pixel || null;       // 有 PIL 結果時以它為準（完整解碼）；沒有才看表頭
+        let dims = null;
+        if (px) {
+          if (px.ok === false) own.push(prob('image_decode_failed', img, 'PIL 完整解碼失敗：' + clip(px.error || '未知', 120)));
+          else {
+            dims = { w: px.w, h: px.h };
+            if (hdr && (hdr.w !== px.w || hdr.h !== px.h)) own.push(prob('image_dims_mismatch', img, '表頭 ' + hdr.w + '×' + hdr.h + '，解碼後 ' + px.w + '×' + px.h));
+          }
+        } else if (!hdr) own.push(prob('image_undecodable', img, '表頭無法辨識（非支援格式或已損毀）'));
+        else dims = hdr;
+        if (dims) {
+          const shortSide = Math.min(dims.w, dims.h), longSide = Math.max(dims.w, dims.h);
+          if (shortSide < o.minSide) own.push(prob('image_too_small', img, dims.w + '×' + dims.h + '，最短邊需 ≥ ' + o.minSide));
+          if (longSide > o.maxSide) own.push(prob('image_too_large', img, dims.w + '×' + dims.h + '，最長邊需 ≤ ' + o.maxSide));
         }
-        // 重複只看影像本身：表頭有問題的影像不登記，避免把壞檔當作「第一張」
-        // train 與留出組之間的相同影像交給 split_leak 處理，這裡不重複標
-        if (e.sha256 && !own.some((x) => x.code === 'image_undecodable' || x.code === 'image_too_small' || x.code === 'image_too_large')) {
+        // 重複只看影像本身：表頭或解碼有問題的影像不登記；train 與留出組之間的相同影像交給 split_leak
+        const IMG_BAD = ['image_undecodable', 'image_decode_failed', 'image_too_small', 'image_too_large'];
+        if (e.sha256 && !own.some((x) => IMG_BAD.indexOf(x.code) >= 0)) {
           const prior = seenSha.get(e.sha256);
           if (!prior) seenSha.set(e.sha256, { image: img, train: split === 'train' });
           else if (prior.train === (split === 'train')) own.push(prob('duplicate_image', img, prior.image === img ? '同一檔案被列了兩次' : '與 ' + prior.image + ' 相同（sha256）'));
@@ -159,12 +168,30 @@ function validate(entries, options) {
     if (!p.own.length) okEntries.push(Object.assign({}, p.e, { caption: p.caption, split: p.split }));
   });
   const total = list.length;
+  const pixelStatus = o.pixelStatus || 'off';
   if (total > 0 && counts.train / total < o.minTrainFraction) {
     problems.push(prob('split_ratio', '*', 'train 只占 ' + Math.round(100 * counts.train / total) + '%，低於 ' + Math.round(100 * o.minTrainFraction) + '%'));
   }
   const byCode = {};
   problems.forEach((x) => { byCode[x.code] = (byCode[x.code] || 0) + 1; });
-  return { total: total, valid: okEntries.length, counts: counts, problems: problems, byCode: byCode, okEntries: okEntries };
+  return { total: total, valid: okEntries.length, counts: counts, problems: problems, byCode: byCode, okEntries: okEntries,
+    pixelCheck: pixelStatus, pixelReason: o.pixelReason || '' };
+}
+
+// 摘要裡「像素有沒有解碼」的說明：pil＝已完整解碼；其餘一律寫「未解碼驗證」，不靜默通過
+function pixelNote(result) {
+  if (result.pixelCheck === 'pil') return '；像素已用 PIL 完整解碼檢查';
+  if (result.pixelCheck === 'skipped') return '；未解碼驗證（' + (result.pixelReason || '原因不明') + '，只做表頭檢查）';
+  return '；未解碼驗證（未要求像素解碼，只做表頭檢查）';
+}
+
+// 訓練轉接的預設解碼：取 PIL 解出的 RGB（需要 pixelCheck.pixels＝true）
+function decodeFromPixel(e) {
+  const px = e && e.pixel;
+  if (!px || px.ok === false || !px.rgb_b64 || !(px.w > 0) || !(px.h > 0)) return null;
+  const data = Uint8Array.from(Buffer.from(px.rgb_b64, 'base64'));
+  if (data.length !== px.w * px.h * 3) return null;
+  return { w: px.w, h: px.h, channels: 3, data: data };
 }
 
 // ---- 摘要：給 AI 對話用，嚴格不超過 summaryChars 字元 ----
@@ -179,7 +206,7 @@ function summarize(result, options) {
   const c = result.counts;
   const codes = Object.keys(result.byCode).sort().map((k) => k + ' ' + result.byCode[k]).join('、');
   let out = '資料驗證：共 ' + result.total + ' 筆（train ' + c.train + ' / tune ' + c.tune + ' / final ' + c.final +
-    (c.other ? ' / 其他 ' + c.other : '') + '），可用 ' + result.valid + ' 筆';
+    (c.other ? ' / 其他 ' + c.other : '') + '），可用 ' + result.valid + ' 筆' + pixelNote(result);
   if (!result.problems.length) return fitTo(out + '，沒有問題。', o.summaryChars);
   out += '。問題 ' + result.problems.length + ' 筆（' + codes + '）';
   const reserve = 40; // 保留給「還有 N 筆」那一行
@@ -199,7 +226,7 @@ function summarize(result, options) {
 // decode(entry) 必須回傳 { w, h, data（Uint8Array，每像素 3 或 4 個通道）, channels }；解碼失敗回傳 null（該列會被略過）。
 // 縮放：最近鄰，來源索引 floor(i·h/H)（與 image_prep_core 相同）；值 v/255 − 0.5。
 function toTrainSet(okEntries, options) {
-  const o = Object.assign({ H: 16, W: 16, decode: null }, options || {});
+  const o = Object.assign({ H: 16, W: 16, decode: decodeFromPixel }, options || {});
   const out = { train: { imgs: [], caps: [], files: [] }, tune: { imgs: [], caps: [], files: [] }, final: { imgs: [], caps: [], files: [] }, skipped: [] };
   if (typeof o.decode !== 'function') return Object.assign(out, { error: '缺少 decode 函式' });
   (Array.isArray(okEntries) ? okEntries : []).forEach((e) => {
@@ -226,6 +253,6 @@ function toTrainSet(okEntries, options) {
 
 return {
   SPLITS: SPLITS, DEFAULTS: DEFAULTS, parseHeader: parseHeader, parseManifest: parseManifest, captionFor: captionFor,
-  validate: validate, summarize: summarize, toTrainSet: toTrainSet, cpLen: cpLen,
+  validate: validate, summarize: summarize, toTrainSet: toTrainSet, decodeFromPixel: decodeFromPixel, cpLen: cpLen,
 };
 });

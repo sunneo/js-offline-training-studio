@@ -5,11 +5,40 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const os = require('os');
+const { execFileSync } = require('child_process');
 const D = require('./image_text_dataset.js');
 
 const IMG_EXT = /\.(png|jpe?g|gif|bmp|webp)$/i;
+const DECODE_SCRIPT = path.join(__dirname, '..', 'python', 'image_text_decode.py');
+
+// 像素解碼（PIL，經 python/image_text_decode.py，批次一次呼叫）。
+// cfg 沒給 → 'off'（摘要會寫「未解碼驗證」）；給了但 Python 不存在或執行失敗 → 'skipped'（附原因）；成功 → 'pil'。
+// 解碼結果掛在 entry.pixel；cfg.pixels＝true 時同時帶回整張 RGB（rgb_b64），給訓練轉接用。
+function runPixelCheck(entries, root, cfg) {
+  if (!cfg) return { status: 'off', reason: '' };
+  const py = cfg.python;
+  if (!py) return { status: 'skipped', reason: '未指定 Python' };
+  if (!fs.existsSync(py)) return { status: 'skipped', reason: '找不到 Python：' + py };
+  const idx = [];
+  entries.forEach((e, i) => { if (e.exists && e.bytes && !e.outside) idx.push(i); });
+  if (!idx.length) return { status: 'pil', reason: '' };
+  try {
+    const out = execFileSync(py, [DECODE_SCRIPT], {
+      input: JSON.stringify({ files: idx.map((i) => path.join(root, entries[i].image)), pixels: !!cfg.pixels }),
+      cwd: os.tmpdir(), maxBuffer: 512 * 1024 * 1024, timeout: 600000, encoding: 'utf8',
+    });
+    const res = JSON.parse(out);
+    if (!Array.isArray(res) || res.length !== idx.length) throw new Error('回傳筆數不符');
+    idx.forEach((ei, k) => { entries[ei].pixel = res[k]; });
+    return { status: 'pil', reason: '' };
+  } catch (e) {
+    return { status: 'skipped', reason: 'Python 執行失敗：' + String(e && e.message || e).split('\n')[0].slice(0, 120) };
+  }
+}
 
 // 讀一個資料夾，回傳 D.validate 的結果（再加上 root）
+// options.pixelCheck＝{ python: 'python.exe 路徑', pixels: true|false }；不給就不做像素解碼
 function loadFolder(dir, options) {
   const o = Object.assign({}, options || {});
   const pre = [];
@@ -49,7 +78,8 @@ function loadFolder(dir, options) {
         return Object.assign(base, { exists: true, bytes: null, readError: e && e.code ? e.code : String(e && e.message || e) });
       }
     });
-    result = D.validate(entries, Object.assign({}, o, { preProblems: pre }));
+    const px = runPixelCheck(entries, root, o.pixelCheck);
+    result = D.validate(entries, Object.assign({}, o, { preProblems: pre, pixelStatus: px.status, pixelReason: px.reason }));
     result.root = root;
     return result;
   } catch (e) {
