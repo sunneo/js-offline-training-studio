@@ -73,6 +73,8 @@
     async function webBackendList(h) {
         const base = WEB_BACKENDS.map((b) => Object.assign({}, b)); const i = base.findIndex((b) => b.id === 'wasm-web');
         if (h.webTrain && h.webTrain.probe) { try { const p = await h.webTrain.probe(); base[i] = Object.assign({ id: 'wasm-web' }, p); } catch (e) { base[i] = { id: 'wasm-web', available: false, reason: '探測失敗：' + String((e && e.message) || e) }; } }
+        // WebNN 處理器（webnn-npu／gpu／cpu）是 wasm-web 的選項：探測結果由頁內宿主給；預設不選
+        if (base[i] && Array.isArray(base[i].processors)) { base.push(...base[i].processors.map((x) => Object.assign({}, x, { planned: false }))); delete base[i].processors; }
         // 順序：可用的排前面（wasm-web 在網頁版是主要後端）
         base.sort((a, b) => (b.available ? 1 : 0) - (a.available ? 1 : 0)); return base;
     }
@@ -538,7 +540,7 @@
                     if (!h.desktop) { const bl = kind === 'lora' ? await webBackendList(h) : null; const wt = !!(bl && bl.some((b) => b.id === 'wasm-web' && b.available)); return ok({ desktop: false, kind, symbolic: kind !== 'lora', webTrain: wt, backends: kind === 'lora' ? bl : [{ id: 'cpu-js', available: true, reason: '', note: '只需處理器' }], note: kind === 'lora' && wt ? '' : NOT_DESKTOP }); }
                     const r = await callHost('studio_probe', { kind }, 30000); if (r.ok === false) return bad(502, r.error);
                     // 桌面版也能用頁內 wasm-web：主行程的清單把它列為「由渲染行程執行」的不可用項，這裡用頁內宿主的探測結果取代
-                    if (kind === 'lora' && h.webTrain && Array.isArray(r.backends)) { let p; try { p = await h.webTrain.probe(); } catch (e) { p = { available: false, reason: '探測失敗：' + String((e && e.message) || e) }; } const e = Object.assign({ id: 'wasm-web' }, p); const i = r.backends.findIndex((b) => b.id === 'wasm-web'); if (i >= 0) r.backends[i] = e; else r.backends.push(e); r.webTrain = !!p.available; }
+                    if (kind === 'lora' && h.webTrain && Array.isArray(r.backends)) { let p; try { p = await h.webTrain.probe(); } catch (e) { p = { available: false, reason: '探測失敗：' + String((e && e.message) || e) }; } const e = Object.assign({ id: 'wasm-web' }, p); const i = r.backends.findIndex((b) => b.id === 'wasm-web'); if (i >= 0) r.backends[i] = e; else r.backends.push(e); if (Array.isArray(e.processors)) { r.backends.push(...e.processors.map((x) => Object.assign({}, x, { planned: false }))); delete e.processors; } r.webTrain = !!p.available; }
                     // cudaweb：主行程的 probe 沒有 GPU 上下文（會說明原因）；渲染行程的執行期才是實際狀態，由 h.cudawebEnvProbe() 取得 backendInfo 後取代。
                     // 判斷與 backend_cudaweb.js 的 probe／layerText 相同（backend_cudaweb 不在渲染行程的 FaStudio 套件裡，所以這裡重寫這段純判斷）。
                     if (kind === 'lora' && h.cudawebEnvProbe && Array.isArray(r.backends)) {
@@ -571,11 +573,11 @@
                     S.lastSym = r.jobId; log('開始 ' + kind + ' 訓練 → ' + kind + '/' + name + '（' + r.total + ' 段）'); return ok(Object.assign({ sym: true }, r));
                 }
                 // ---- 網頁版頁內訓練（wasm-web）：沒有子行程，由 h.webTrain 在頁面裡跑 ----
-                const wantWeb = (b) => !!h.webTrain && (String((b && b.backend) || '') === 'wasm-web' || !h.desktop);
+                const wantWeb = (b) => !!h.webTrain && (/^(wasm-web|webnn-(npu|gpu|cpu))$/.test(String((b && b.backend) || '')) || !h.desktop);
                 // 網頁處理器（頁內 WebAssembly）訓練：沒有子行程，由 h.webTrain 在頁面裡跑。桌面版的 Python／GPU 後端不能用時，「自動」會退到這裡（fallback 說明寫進回傳與紀錄）
                 const startWeb = async (b, fb) => {
                     const name = String(b.name || ''); if (!name || !Asset.safeName(name)) return bad(400, '請先填一個合法的名稱（不可含斜線或 ..）');
-                    const cfg = Object.assign({}, b.cfg || {}); if (fb) { cfg.steps = Number(cfg.steps) > 0 ? cfg.steps : 100; cfg.lr = Number(cfg.lr) > 0 ? cfg.lr : 0.001; }
+                    const cfg = Object.assign({}, b.cfg || {}); if (/^webnn-(npu|gpu|cpu)$/.test(String(b.backend || ''))) cfg.processor = String(b.backend); if (fb) { cfg.steps = Number(cfg.steps) > 0 ? cfg.steps : 100; cfg.lr = Number(cfg.lr) > 0 ? cfg.lr : 0.001; }
                     const r = await h.webTrain.start({ name, cfg, resume: !!b.resume, fromAsset: b.fromAsset || cfg.fromAsset });
                     if (!r || r.ok === false) { log('網頁版訓練沒有啟動：' + (r && r.error), { level: 'error' }); return bad(409, (fb ? '桌面版的 Python 後端不能用（' + fb.slice(0, 160) + '），已自動改用網頁處理器，但它也沒有啟動：' : '') + ((r && r.error) || '啟動失敗')); }
                     S.lastTrain = r.jobId; S.webJob = r.jobId; S.webName = name;

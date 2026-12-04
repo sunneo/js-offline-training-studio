@@ -104,7 +104,10 @@ function createWorkerHost(env) {
     async probe() {
       if (typeof WebAssembly !== 'object') return { available: false, reason: '這個瀏覽器沒有 WebAssembly', device: { name: '' }, fingerprint: { backend: 'wasm-web' } };
       const cached = await cachedModel();
-      return { available: true, reason: '', device: { name: 'WebAssembly 處理器（onnxruntime-web ' + ORT_VERSION + '，逐層訓練）', vendor: 'wasm', fp16: false }, fingerprint: { backend: 'wasm-web', ort: ORT_VERSION }, processors: Object.keys(TP.PROCESSORS), webnnPresent: !!(env.navigator && env.navigator.ml), note: cached ? '基底模型已在瀏覽器快取' : '基底模型（約 617MB）還沒有在瀏覽器快取；開始訓練時會向 ' + MODEL_URL + ' 下載' };
+      const wn = await probeWebnnDevices(env);
+      // 每個 WebNN 處理器的可用性（createContext 探測）；列在清單裡，預設不選
+      const webnnProcs = ['npu', 'gpu', 'cpu'].map((d) => ({ id: 'webnn-' + d, available: !!wn.devices[d], reason: wn.devices[d] ? '' : (wn.webnn ? 'WebNN 的 ' + d + ' 裝置沒有通過 createContext 探測' : '這個瀏覽器沒有 WebNN（桌面版：AI 助理設定的 WebNN 開關；網頁版：chrome://flags 開啟後重新啟動）') }));
+      return { available: true, reason: '', device: { name: 'WebAssembly 處理器（onnxruntime-web ' + ORT_VERSION + '，逐層訓練）', vendor: 'wasm', fp16: false }, fingerprint: { backend: 'wasm-web', ort: ORT_VERSION }, processors: webnnProcs, webnnPresent: !!wn.webnn, note: cached ? '基底模型已在瀏覽器快取' : '基底模型（約 617MB）還沒有在瀏覽器快取；開始訓練時會向 ' + MODEL_URL + ' 下載' };
     },
     start,
     status(p) { if (!svc) return { ok: true, state: 'idle', phase: state.phase }; const s = svc.status(p && p.jobId); if (s.ok) s.phase = (s.engPhase ? s.engPhase + '　' : '') + state.phase; return s; },
