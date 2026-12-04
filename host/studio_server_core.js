@@ -598,6 +598,11 @@
                     const f = await h.pickFile(); if (!f) return ok({ cancelled: true }); const nm = String(body.name || String(f.name || '').replace(/\.fackpt$/i, '') || S.webName || 'imported');
                     const r = await h.webTrain.importCheckpoint(f.bytes, nm); if (!r.ok) return bad(409, r.error); S.webName = nm; log('匯入續訓檢查點 → ' + nm + '（step=' + r.step + '）'); return ok(r);
                 }
+                // ---- 聲音擬合（voicefit）：無梯度演化策略調 Kokoro 語音包，目標是與使用者錄音的聲紋相似度；宿主由 h.voiceFit 提供（沒接上就說明原因）----
+                if (P === '/api/voicefit/probe' && method === 'GET') { if (!h.voiceFit) return ok({ available: false, reason: '聲音擬合還沒接上這個環境（h.voiceFit）' }); return ok(await h.voiceFit.probe()); }
+                if (P === '/api/voicefit/start' && method === 'POST') { if (!h.voiceFit) return bad(409, '聲音擬合還沒接上這個環境（h.voiceFit）'); const r = await h.voiceFit.start(body); return r && r.ok === false ? bad(409, r.error) : ok(r); }
+                if (P === '/api/voicefit/status' && method === 'GET') { if (!h.voiceFit) return ok({ ok: true, state: 'idle' }); return ok(h.voiceFit.status(Q('jobId'))); }
+                if (P === '/api/voicefit/stop' && method === 'POST') { if (!h.voiceFit) return ok({ ok: true, state: 'idle' }); return ok(h.voiceFit.stop()); }
                 if (method === 'POST' && P === '/api/train/start') {
                     if (!h.desktop) return bad(400, NOT_DESKTOP);
                     const kind = String(body.kind || 'lora');

@@ -92,7 +92,7 @@ function createWorkerHost(env) {
     const backend = BW.createWasmWebBackend({ engineFactory: async (c) => {
       const eng = new E.LayeredEngine({ ort: O, ep: plan.ep, deviceType: plan.deviceType, M, T: c.seqLen, rank: c.rank, layers: 28, lr: c.lr, keepSessions: !layerStore, headChunks: 8,
         layerSource: layerStore ? SW.createSwapLayerSource(layerStore, async (kind, l) => { const G = require('../core/onnx_grad_core.js'); const b = kind === 'F' ? Q.buildLayerF(M, l, c.seqLen, c.rank) : kind === 'B' ? Q.buildLayerB(M, l, c.seqLen, c.rank) : Q.buildHead(M, c.seqLen, { headChunks: 8 }); return G.toOnnx(b.g, { name: kind + l }); }, 'k:' + modelMeta.base_sha256 + ':' + c.seqLen + ':' + c.rank + ':') : null });
-      eng.initParams(null, c.seed || 7); return eng;
+      eng.initParams(null, c.seed || 7); lastEng = eng; return eng;
     } });
     svc = WT.createWebTrainService({ backend, store: ckptStore, makeData, yieldFn: () => new Promise((r) => setTimeout(r, 0)) });
     setPhase('準備訓練'); const r = await svc.start({ name: p.name, cfg, resume: !!p.resume }); if (!r.ok) setPhase(''); else setPhase('訓練中');
@@ -100,6 +100,7 @@ function createWorkerHost(env) {
     return r;
   }
 
+  let lastEng = null;
   const api = {
     async probe() {
       if (typeof WebAssembly !== 'object') return { available: false, reason: '這個瀏覽器沒有 WebAssembly', device: { name: '' }, fingerprint: { backend: 'wasm-web' } };
@@ -110,7 +111,7 @@ function createWorkerHost(env) {
       return { available: true, reason: '', device: { name: 'WebAssembly 處理器（onnxruntime-web ' + ORT_VERSION + '，逐層訓練）', vendor: 'wasm', fp16: false }, fingerprint: { backend: 'wasm-web', ort: ORT_VERSION }, processors: webnnProcs, webnnPresent: !!wn.webnn, note: cached ? '基底模型已在瀏覽器快取' : '基底模型（約 617MB）還沒有在瀏覽器快取；開始訓練時會向 ' + MODEL_URL + ' 下載' };
     },
     start,
-    status(p) { if (!svc) return { ok: true, state: 'idle', phase: state.phase }; const s = svc.status(p && p.jobId); if (s.ok) s.phase = (s.engPhase ? s.engPhase + '　' : '') + state.phase; return s; },
+    status(p) { if (!svc) return { ok: true, state: 'idle', phase: state.phase }; const s = svc.status(p && p.jobId); if (s.ok) s.phase = (s.engPhase ? s.engPhase + '　' : '') + state.phase; if (s.ok) s.engStats = lastEng ? { ep: lastEng.stats.ep || null, fallback: lastEng.stats.fallback || null, created: lastEng.stats.created } : null; return s; },
     async pause(p) { if (!svc) return { ok: false, error: '沒有訓練工作' }; return svc.pause(p && p.jobId); },
     async stop(p) { if (!svc) return { ok: true }; return svc.stop(p && p.jobId); },
     async exportCheckpoint(p) { const s = svc || WT.createWebTrainService({ backend: null, store: ckptStore, makeData: null }); return s.exportCheckpoint(p.name); },
