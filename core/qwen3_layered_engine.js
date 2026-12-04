@@ -18,7 +18,10 @@ class LayeredEngine {
         if (!this.plan && this.ep === 'webnn') this.plan = { chain: [{ step: 'webnn', ep: 'webnn', deviceType: this.deviceType, graphOpt: 'disabled' }, { step: 'wasm', ep: 'wasm', deviceType: null, graphOpt: 'disabled' }] }; this.M = o.M; this.T = o.T; this.rank = o.rank; this.layers = o.layers === undefined ? 28 : o.layers; this.chunks = o.headChunks || 8;
         this.graphOpt = o.graphOpt || (this.ep === 'webgpu' ? 'basic' : 'disabled');   // WebGPU 後端在最佳化全關時會算錯（逐算子實測），WASM 要關掉常數折疊以免 fp32 權重複本
         this.lr = o.lr === undefined ? 0.001 : o.lr; this.b1 = 0.9; this.b2 = 0.999; this.eps = 1e-8;
-        this.keep = o.keepSessions !== false; this.sess = new Map(); this.layerSource = o.layerSource || null; this.stats = { created: 0, runMs: 0, createMs: 0 };
+        this.keep = o.keepSessions !== false; this.sess = new Map(); this.layerSource = o.layerSource || null;
+        // 計時拆分（效率量測用，不影響數值）：createMs＝建圖位元組＋建 session 全部；buildMs＝建圖位元組；sessCreateMs＝InferenceSession.create；
+        // reused＝快取命中次數；distinct＝不同的圖（kind+layer）數；recompiles＝created−distinct（同一張圖又建了一次 session）；log＝每次建 session 的紀錄
+        this.stats = { created: 0, reused: 0, distinct: 0, runMs: 0, createMs: 0, buildMs: 0, sessCreateMs: 0, log: [] }; this._seenKeys = new Set();
         this.V = this.M.ix.inits.get('model.embed_tokens.weight_quantized').dims[0]; this.Vc = this.V / this.chunks; this.phase = ''; this.params = new Map(); this.m = new Map(); this.v = new Map(); this.t = 0; this.shapes = new Map();
         for (let l = 0; l < this.layers; l++) for (const k of Object.keys(DIMS)) { const [din, dout] = DIMS[k]; this.shapes.set('l' + l + '.' + k + '.A', [din, this.rank]); this.shapes.set('l' + l + '.' + k + '.B', [this.rank, dout]); }
     }
@@ -34,10 +37,11 @@ class LayeredEngine {
         this.t = 0;
     }
     async _session(kind, layer) {
-        const key = kind + layer; if (this.sess.has(key)) return this.sess.get(key);
+        const key = kind + layer; if (this.sess.has(key)) { this.stats.reused++; return this.sess.get(key); }
         const t0 = Date.now(); let bytes;
         if (this.layerSource) bytes = await this.layerSource(kind, layer);
         else { const b = kind === 'F' ? Q.buildLayerF(this.M, layer, this.T, this.rank) : kind === 'B' ? Q.buildLayerB(this.M, layer, this.T, this.rank) : Q.buildHead(this.M, this.T, { headChunks: this.chunks }); bytes = Gm.toOnnx(b.g, { name: key }); }
+        const tBuilt = Date.now(); const tCreate0 = tBuilt;
         // WebNN：建立失敗（算子不支援等）後整個引擎改回 wasm，並把原因記在 stats.fallback；wasm 路徑與原本完全相同
         let s;
         if (this.plan && this.plan.chain) {
@@ -49,7 +53,10 @@ class LayeredEngine {
           if (idx > this.chainPos) this.chainPos = idx;
           this.stats.ep = r.ep; this.stats.step = r.step;
         } else s = await this.ort.InferenceSession.create(bytes, { executionProviders: [this.ep], graphOptimizationLevel: this.graphOpt, logSeverityLevel: 3 });
-        this.stats.created++; this.stats.createMs += Date.now() - t0;
+        const tEnd = Date.now();
+        this.stats.created++; this.stats.createMs += tEnd - t0; this.stats.buildMs += tBuilt - t0; this.stats.sessCreateMs += tEnd - tCreate0;
+        if (!this._seenKeys.has(key)) { this._seenKeys.add(key); this.stats.distinct++; }
+        this.stats.log.push({ key, bytes: bytes ? bytes.length : 0, buildMs: tBuilt - t0, createMs: tEnd - tCreate0, step: this.stats.step || null, ep: this.stats.ep || this.ep });
         if (this.keep) this.sess.set(key, s);
         return s;
     }
@@ -75,7 +82,7 @@ class LayeredEngine {
     async evalLoss(ids, tgt, mask) { const acts = await this._forward(ids); const r = await this._head(acts[this.layers], tgt, false, mask); return { loss: r.loss }; }
     // 一個訓練步；回傳 {loss, gradNorm, ms}
     async step(ids, tgt, lr, mask) {
-        const t0 = Date.now(); const T = this.T, d = 1024; const acts = await this._forward(ids); const hd = await this._head(acts[this.layers], tgt, true, mask);
+        const t0 = Date.now(); const s0 = Object.assign({}, this.stats); const T = this.T, d = 1024; const acts = await this._forward(ids); const hd = await this._head(acts[this.layers], tgt, true, mask);
         let dh = hd.dh; this.t++; const lr_ = lr === undefined ? this.lr : lr; const c1 = 1 - Math.pow(this.b1, this.t), c2 = 1 - Math.pow(this.b2, this.t); let gn = 0;
         for (let l = this.layers - 1; l >= 0; l--) {
             this.phase = '反向 ' + (this.layers - l) + '/' + this.layers; const s = await this._session('B', l); const t1 = Date.now();
@@ -87,7 +94,9 @@ class LayeredEngine {
             });
             dh = Float32Array.from(out[dx].data); await this._release(s);
         }
-        return { loss: hd.loss, gradNorm: Math.sqrt(gn), ms: Date.now() - t0 };
+        const st = this.stats, ds = { created: st.created - s0.created, reused: st.reused - s0.reused, runMs: st.runMs - s0.runMs, createMs: st.createMs - s0.createMs, buildMs: st.buildMs - s0.buildMs, sessCreateMs: st.sessCreateMs - s0.sessCreateMs };
+        ds.recompiles = ds.created - (st.distinct - s0.distinct);   // 這一步新建的 session 中，屬於「已建過的圖」的次數（只有 keepSessions:false 時會 > 0）
+        return { loss: hd.loss, gradNorm: Math.sqrt(gn), ms: Date.now() - t0, stepStats: ds };
     }
     // 取出／放回完整訓練狀態（供規範化檢查點）
     exportState() { return { t: this.t, shapes: this.shapes, params: this.params, m: this.m, v: this.v }; }
