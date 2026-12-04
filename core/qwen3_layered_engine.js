@@ -14,7 +14,8 @@ const DIMS = { q: [1024, 2048], k: [1024, 1024], v: [1024, 1024], o: [2048, 1024
 
 class LayeredEngine {
     constructor(o) {
-        this.ort = o.ort; this.ep = o.ep || 'wasm'; this.deviceType = o.deviceType || null; this.webnnOff = false; this.M = o.M; this.T = o.T; this.rank = o.rank; this.layers = o.layers === undefined ? 28 : o.layers; this.chunks = o.headChunks || 8;
+        this.ort = o.ort; this.ep = o.ep || 'wasm'; this.deviceType = o.deviceType || null; this.webnnOff = false; this.plan = o.plan || null; this.chainPos = 0;
+        if (!this.plan && this.ep === 'webnn') this.plan = { chain: [{ step: 'webnn', ep: 'webnn', deviceType: this.deviceType, graphOpt: 'disabled' }, { step: 'wasm', ep: 'wasm', deviceType: null, graphOpt: 'disabled' }] }; this.M = o.M; this.T = o.T; this.rank = o.rank; this.layers = o.layers === undefined ? 28 : o.layers; this.chunks = o.headChunks || 8;
         this.graphOpt = o.graphOpt || (this.ep === 'webgpu' ? 'basic' : 'disabled');   // WebGPU 後端在最佳化全關時會算錯（逐算子實測），WASM 要關掉常數折疊以免 fp32 權重複本
         this.lr = o.lr === undefined ? 0.001 : o.lr; this.b1 = 0.9; this.b2 = 0.999; this.eps = 1e-8;
         this.keep = o.keepSessions !== false; this.sess = new Map(); this.layerSource = o.layerSource || null; this.stats = { created: 0, runMs: 0, createMs: 0 };
@@ -39,11 +40,15 @@ class LayeredEngine {
         else { const b = kind === 'F' ? Q.buildLayerF(this.M, layer, this.T, this.rank) : kind === 'B' ? Q.buildLayerB(this.M, layer, this.T, this.rank) : Q.buildHead(this.M, this.T, { headChunks: this.chunks }); bytes = Gm.toOnnx(b.g, { name: key }); }
         // WebNN：建立失敗（算子不支援等）後整個引擎改回 wasm，並把原因記在 stats.fallback；wasm 路徑與原本完全相同
         let s;
-        if (this.ep === 'webnn' && !this.webnnOff) {
-          const r = await TP.createSessionWithFallback(this.ort, bytes, { graphOptimizationLevel: this.graphOpt }, { ep: 'webnn', deviceType: this.deviceType });
-          s = r.session; if (r.reason) { this.webnnOff = true; this.stats.fallback = r.reason; }
-          this.stats.ep = r.ep;
-        } else s = await this.ort.InferenceSession.create(bytes, { executionProviders: [this.webnnOff ? 'wasm' : this.ep], graphOptimizationLevel: this.graphOpt, logSeverityLevel: 3 });
+        if (this.plan && this.plan.chain) {
+          // 退路鏈：從目前成功的步驟開始（失敗過的步驟不再試），每一步失敗的原因累積在 stats.fallback（list）
+          const r = await TP.createSessionWithFallback(this.ort, bytes, {}, { chain: this.plan.chain.slice(this.chainPos) });
+          s = r.session;
+          if (r.reasons.length) { this.stats.fallback = (this.stats.fallback || []).concat(r.reasons); }
+          const idx = this.plan.chain.findIndex((c, i) => i >= this.chainPos && c.step === r.step);
+          if (idx > this.chainPos) this.chainPos = idx;
+          this.stats.ep = r.ep; this.stats.step = r.step;
+        } else s = await this.ort.InferenceSession.create(bytes, { executionProviders: [this.ep], graphOptimizationLevel: this.graphOpt, logSeverityLevel: 3 });
         this.stats.created++; this.stats.createMs += Date.now() - t0;
         if (this.keep) this.sess.set(key, s);
         return s;

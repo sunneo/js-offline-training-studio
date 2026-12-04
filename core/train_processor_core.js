@@ -1,54 +1,89 @@
 'use strict';
-// 訓練處理器選擇（純函式，不碰 DOM、網路、模型）。
-// 預設一律是 'wasm'（WebAssembly 處理器，onnxruntime-web），既有行為不變。
-// 使用者選 WebNN（npu／gpu／cpu）時，逐層的 ONNX 梯度圖（前向＋反向）改由 ORT 的 webnn 執行提供者跑；
-// WebNN 不可用、createContext 失敗、或 session 建立時丟例外（算子不支援）一律退回 wasm，並記一行原因。
-// 注意：WebNN 沒有自動微分；這裡沒有另外寫 MLGraphBuilder 的反向，只是把「已經是 ONNX 的梯度圖」交給 WebNN 執行。
-// 算子覆蓋與數值是否與 wasm 相符，要靠 L1 實跑量（見 docs/INVESTIGATE.webnn.md「訓練處理器」）。
+// 訓練處理器選擇與退路（純函式，不碰 DOM、網路、模型）。
+// 預設（沒有指定）一律是 'wasm'（WebAssembly 處理器，onnxruntime-web），行為與原本完全相同。
+// 使用者指定 WebNN 時的退路鏈（2026-12-04 使用者指示：「webnn->webgpu(cudaweb) -> wasm 一路fallback」）：
+//   webnn-<dev> → webgpu → wasm
+// 每一步不可用或建立失敗都記一行原因（list）；最後一步 wasm 不會失敗（若連 wasm 都失敗，會丟出原本的錯誤）。
+// 「webgpu」在逐層引擎裡是 ORT 的 webgpu 執行提供者。cudaweb 的裝置訓練路徑（training/train_step_device.js 等）是另一套步驟函式，
+// 目前逐層引擎不能直接換成它，所以這裡的 webgpu 步驟只用 ORT webgpu EP（未接 cudaweb 步驟，見 docs/INVESTIGATE.webnn.md §10）。
+// WebNN 沒有自動微分：這裡不另寫反向，只把已經是 ONNX 的梯度圖交給各執行提供者執行。
 
 const PROCESSORS = {
-  'wasm':        { ep: 'wasm',  deviceType: null,  label: 'WebAssembly 處理器（預設）' },
-  'webnn-npu':   { ep: 'webnn', deviceType: 'npu', label: 'WebNN（NPU）' },
-  'webnn-gpu':   { ep: 'webnn', deviceType: 'gpu', label: 'WebNN（GPU）' },
-  'webnn-cpu':   { ep: 'webnn', deviceType: 'cpu', label: 'WebNN（CPU）' },
+  'wasm':        { chain: ['wasm'], label: 'WebAssembly 處理器（預設）' },
+  'webgpu':      { chain: ['webgpu', 'wasm'], label: 'WebGPU 處理器' },
+  'webnn-npu':   { chain: ['webnn-npu', 'webgpu', 'wasm'], label: 'WebNN（NPU）' },
+  'webnn-gpu':   { chain: ['webnn-gpu', 'webgpu', 'wasm'], label: 'WebNN（GPU）' },
+  'webnn-cpu':   { chain: ['webnn-cpu', 'webgpu', 'wasm'], label: 'WebNN（CPU）' },
 };
 const DEFAULT_PROCESSOR = 'wasm';
+const STEP = {
+  'wasm':   { ep: 'wasm', deviceType: null, graphOpt: 'disabled', label: 'WebAssembly 處理器' },
+  'webgpu': { ep: 'webgpu', deviceType: null, graphOpt: 'basic', label: 'WebGPU（ORT webgpu EP）' },
+  'webnn-npu': { ep: 'webnn', deviceType: 'npu', graphOpt: 'disabled', label: 'WebNN（NPU）' },
+  'webnn-gpu': { ep: 'webnn', deviceType: 'gpu', graphOpt: 'disabled', label: 'WebNN（GPU）' },
+  'webnn-cpu': { ep: 'webnn', deviceType: 'cpu', graphOpt: 'disabled', label: 'WebNN（CPU）' },
+};
 
-// env: { webnn: navigator.ml 物件或 undefined, devices?: { npu:bool, gpu:bool, cpu:bool } }（devices 未給時視為都沒探過，WebNN 選項不可用）
+// env: { webnn: navigator.ml 或 undefined, devices?: {npu,gpu,cpu: bool}（createContext 探測結果）, webgpu: bool（navigator.gpu 可用且 requestAdapter 成功）}
 function webnnStatus(env) {
   const ml = env && env.webnn;
   if (!ml || typeof ml.createContext !== 'function') return { present: false, devices: {} };
   return { present: true, devices: Object.assign({ npu: false, gpu: false, cpu: false }, (env && env.devices) || {}) };
 }
 
-// 回傳 { processor, ep, deviceType, requested, reason }；reason 為空字串表示照使用者所選執行
+// 回傳 { processor, requested, chain: [{step, ep, deviceType, graphOpt, label}], reasons: [..], ep, deviceType, reason }
+// chain 只含「目前看起來可用」的步驟（不可用的步驟已記進 reasons）；最後一步一定是 wasm。
+// ep／deviceType 是 chain[0]；reason 是 reasons 串起來的一行（空字串表示照第一步執行、沒有退回）。
 function resolveTrainProcessor(wanted, env) {
   const req = (wanted === undefined || wanted === null || wanted === '') ? DEFAULT_PROCESSOR : String(wanted);
   const spec = PROCESSORS[req];
-  if (!spec) return { processor: DEFAULT_PROCESSOR, ep: 'wasm', deviceType: null, requested: req, reason: '不認得的處理器「' + req + '」，改用 ' + PROCESSORS[DEFAULT_PROCESSOR].label };
-  if (spec.ep === 'wasm') return { processor: req, ep: 'wasm', deviceType: null, requested: req, reason: '' };
-  const st = webnnStatus(env);
-  if (!st.present) return fallback(req, 'WebNN 不可用（這個環境沒有 navigator.ml；桌面版需開啟 WebNN，網頁版需在 chrome://flags 開啟）');
-  if (!st.devices[spec.deviceType]) return fallback(req, 'WebNN 的 ' + spec.deviceType + ' 裝置沒有通過 createContext 探測');
-  return { processor: req, ep: 'webnn', deviceType: spec.deviceType, requested: req, reason: '' };
+  if (!spec) return finish(DEFAULT_PROCESSOR, PROCESSORS[DEFAULT_PROCESSOR].chain, [], env, '不認得的處理器「' + req + '」', req);
+  return finish(req, spec.chain, [], env, null, req);
 }
 
-function fallback(req, why) {
-  return { processor: DEFAULT_PROCESSOR, ep: 'wasm', deviceType: null, requested: req, reason: why + '；退回 ' + PROCESSORS[DEFAULT_PROCESSOR].label };
+function finish(processor, chainNames, reasons, env, unknownNote, requested) {
+  const chain = []; const rs = reasons.slice();
+  if (unknownNote) rs.push(unknownNote + '，改用 ' + PROCESSORS[DEFAULT_PROCESSOR].label);
+  const wn = webnnStatus(env);
+  for (const name of chainNames) {
+    const s = STEP[name];
+    if (name === 'wasm') { chain.push(stepOut(name)); continue; }
+    if (name === 'webgpu') {
+      if (env && env.webgpu) chain.push(stepOut(name));
+      else rs.push('WebGPU 不可用（navigator.gpu 或 requestAdapter 不可用）');
+      continue;
+    }
+    // WebNN 步驟
+    if (!wn.present) rs.push('WebNN 不可用（這個環境沒有 navigator.ml；桌面版需開啟 WebNN，網頁版需在 chrome://flags 開啟）');
+    else if (!wn.devices[s.deviceType]) rs.push('WebNN 的 ' + s.deviceType + ' 裝置沒有通過 createContext 探測');
+    else chain.push(stepOut(name));
+  }
+  if (!chain.length || chain[chain.length - 1].step !== 'wasm') chain.push(stepOut('wasm'));
+  const first = chain[0];
+  return { processor: processor, requested: requested, chain: chain, reasons: rs, ep: first.ep, deviceType: first.deviceType, reason: rs.length ? rs.join('；') + '；最後退回 WebAssembly 處理器' : '' };
 }
+function stepOut(name) { const s = STEP[name]; return { step: name, ep: s.ep, deviceType: s.deviceType, graphOpt: s.graphOpt, label: s.label }; }
 
-// 建立一個 ORT session；webnn 失敗就用 wasm 重建一次。回傳 { session, ep, reason }（reason 非空表示退回了）
+// 依序嘗試退路鏈建立 ORT session。plan.chain 來自 resolveTrainProcessor；沒有 chain 時只用 plan.ep（舊呼叫方式）。
+// 回傳 { session, ep, step, reasons }：reasons 是每一步失敗的一行原因（沒有退回則為空陣列）。
 async function createSessionWithFallback(ort, bytes, opts, plan) {
   const base = Object.assign({ graphOptimizationLevel: 'disabled', logSeverityLevel: 3 }, opts || {});
-  const p = plan || { ep: 'wasm' };
-  if (p.ep !== 'webnn') return { session: await ort.InferenceSession.create(bytes, Object.assign({}, base, { executionProviders: ['wasm'] })), ep: 'wasm', reason: '' };
-  try {
-    const session = await ort.InferenceSession.create(bytes, Object.assign({}, base, { executionProviders: [{ name: 'webnn', deviceType: p.deviceType }] }));
-    return { session, ep: 'webnn', reason: '' };
-  } catch (e) {
-    const why = 'WebNN（' + p.deviceType + '）建立 session 失敗：' + String((e && e.message) || e).slice(0, 200);
-    return { session: await ort.InferenceSession.create(bytes, Object.assign({}, base, { executionProviders: ['wasm'] })), ep: 'wasm', reason: why + '；退回 WebAssembly 處理器' };
+  const chain = (plan && plan.chain) ? plan.chain : [{ step: plan && plan.ep === 'webnn' ? 'webnn' : (plan && plan.ep) || 'wasm', ep: (plan && plan.ep) || 'wasm', deviceType: (plan && plan.deviceType) || null, graphOpt: 'disabled' }];
+  const reasons = [];
+  for (let i = 0; i < chain.length; i++) {
+    const st = chain[i];
+    const isLast = i === chain.length - 1;
+    const ep = st.ep === 'webnn' ? { name: 'webnn', deviceType: st.deviceType } : st.ep;
+    try {
+      const o = Object.assign({}, base, { graphOptimizationLevel: st.graphOpt || base.graphOptimizationLevel, executionProviders: [ep] });
+      const session = await ort.InferenceSession.create(bytes, o);
+      return { session: session, ep: st.ep, step: st.step, reasons: reasons };
+    } catch (e) {
+      if (isLast) throw e;   // 最後一步（wasm）失敗就照實丟出，不假裝成功
+      reasons.push((st.step || st.ep) + ' 建立 session 失敗：' + String((e && e.message) || e).slice(0, 200) + '；改試下一步');
+    }
   }
+  throw new Error('沒有可用的執行步驟');
 }
 
-module.exports = { PROCESSORS, DEFAULT_PROCESSOR, resolveTrainProcessor, createSessionWithFallback, webnnStatus };
+module.exports = { PROCESSORS, DEFAULT_PROCESSOR, STEP, resolveTrainProcessor, createSessionWithFallback, webnnStatus };

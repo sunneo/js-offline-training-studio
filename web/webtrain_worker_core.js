@@ -10,9 +10,10 @@ const Q = require('../core/qwen3_graph.js'), E = require('../core/qwen3_layered_
 // WebNN 探測：每個裝置試一次 createContext（只探測、不跑算子）。env.navigator 沒有 ml 時全部回 false
 async function probeWebnnDevices(env) {
   const ml = env && env.navigator && env.navigator.ml; const devices = { npu: false, gpu: false, cpu: false };
-  if (!ml || typeof ml.createContext !== 'function') return { webnn: undefined, devices };
+  let webgpu = false; try { webgpu = !!(env && env.navigator && env.navigator.gpu && await env.navigator.gpu.requestAdapter()); } catch (e) { webgpu = false; }
+  if (!ml || typeof ml.createContext !== 'function') return { webnn: undefined, devices, webgpu };
   for (const d of ['npu', 'gpu', 'cpu']) { try { await ml.createContext({ deviceType: d }); devices[d] = true; } catch (e) { devices[d] = false; } }
-  return { webnn: ml, devices };
+  return { webnn: ml, devices, webgpu };
 }
 
 const MODEL_REPO = 'onnx-community/Qwen3-0.6B-ONNX', MODEL_URL = 'https://huggingface.co/' + MODEL_REPO + '/resolve/main/onnx/model_quantized.onnx';
@@ -86,17 +87,17 @@ function createWorkerHost(env) {
     let M; try { M = await loadModelBytes(p.testHooks && p.testHooks.modelUrl); } catch (e) { setPhase(''); return { ok: false, error: '找不到可用的 Qwen3-0.6B q8 模型：' + String((e && e.message) || e) + '。網頁版訓練使用 AI 助理載入的同一個模型來源（' + MODEL_URL + '）；請先到 AI 助理載入 Qwen3 0.6B 一次，或檢查網路後重試' }; }
     let O; try { O = await loadOrt(); } catch (e) { setPhase(''); return { ok: false, error: '無法載入 onnxruntime-web（' + ORT_URL + '）：' + String((e && e.message) || e) }; }
     // 處理器：沒指定或 'wasm' 時與原本完全相同；webnn-* 不可用時退回 wasm 並在回傳的 reason 說明
-    const plan = TP.resolveTrainProcessor(cfg.processor, String(cfg.processor || '').indexOf('webnn') === 0 ? await probeWebnnDevices(env) : null);
+    const wantP = String(cfg.processor || ''); const plan = TP.resolveTrainProcessor(cfg.processor, (wantP && wantP !== 'wasm') ? await probeWebnnDevices(env) : null);
     cfg.compat = { base: modelMeta.base, base_sha256: modelMeta.base_sha256, rank: cfg.rank, alpha: cfg.alpha, target_modules: ['q', 'k', 'v', 'o', 'gate', 'up', 'down'], prompt_format_version: 1, tool_catalog_sha256: 'none' };
     const layerStore = cfg.swap ? SW.createIdbSwap({ indexedDB: env.indexedDB, quotaBytes: 3 * 1073741824, dbName: 'fa-train-swap' }) : null;
     const backend = BW.createWasmWebBackend({ engineFactory: async (c) => {
-      const eng = new E.LayeredEngine({ ort: O, ep: plan.ep, deviceType: plan.deviceType, M, T: c.seqLen, rank: c.rank, layers: 28, lr: c.lr, keepSessions: !layerStore, headChunks: 8,
+      const eng = new E.LayeredEngine({ ort: O, ep: plan.ep, deviceType: plan.deviceType, plan: plan.chain.length > 1 ? plan : null, M, T: c.seqLen, rank: c.rank, layers: 28, lr: c.lr, keepSessions: !layerStore, headChunks: 8,
         layerSource: layerStore ? SW.createSwapLayerSource(layerStore, async (kind, l) => { const G = require('../core/onnx_grad_core.js'); const b = kind === 'F' ? Q.buildLayerF(M, l, c.seqLen, c.rank) : kind === 'B' ? Q.buildLayerB(M, l, c.seqLen, c.rank) : Q.buildHead(M, c.seqLen, { headChunks: 8 }); return G.toOnnx(b.g, { name: kind + l }); }, 'k:' + modelMeta.base_sha256 + ':' + c.seqLen + ':' + c.rank + ':') : null });
       eng.initParams(null, c.seed || 7); lastEng = eng; return eng;
     } });
     svc = WT.createWebTrainService({ backend, store: ckptStore, makeData, yieldFn: () => new Promise((r) => setTimeout(r, 0)) });
     setPhase('準備訓練'); const r = await svc.start({ name: p.name, cfg, resume: !!p.resume }); if (!r.ok) setPhase(''); else setPhase('訓練中');
-    if (r.ok) { r.processor = plan.processor; if (plan.reason) r.processorReason = plan.reason; }
+    if (r.ok) { r.processor = plan.processor; r.processorChain = plan.chain.map((c) => c.step); if (plan.reason) r.processorReason = plan.reason; }
     return r;
   }
 
@@ -107,11 +108,11 @@ function createWorkerHost(env) {
       const cached = await cachedModel();
       const wn = await probeWebnnDevices(env);
       // 每個 WebNN 處理器的可用性（createContext 探測）；列在清單裡，預設不選
-      const webnnProcs = ['npu', 'gpu', 'cpu'].map((d) => ({ id: 'webnn-' + d, available: !!wn.devices[d], reason: wn.devices[d] ? '' : (wn.webnn ? 'WebNN 的 ' + d + ' 裝置沒有通過 createContext 探測' : '這個瀏覽器沒有 WebNN（桌面版：AI 助理設定的 WebNN 開關；網頁版：chrome://flags 開啟後重新啟動）') }));
+            const webnnProcs = ['npu', 'gpu', 'cpu'].map((d) => ({ id: 'webnn-' + d, available: !!wn.devices[d], reason: wn.devices[d] ? '' : (wn.webnn ? 'WebNN 的 ' + d + ' 裝置沒有通過 createContext 探測' : '這個瀏覽器沒有 WebNN（桌面版：AI 助理設定的 WebNN 開關；網頁版：chrome://flags 開啟後重新啟動）') })).concat([{ id: 'webgpu', available: !!wn.webgpu, reason: wn.webgpu ? '' : 'WebGPU 不可用（navigator.gpu 或 requestAdapter 失敗）' }]);
       return { available: true, reason: '', device: { name: 'WebAssembly 處理器（onnxruntime-web ' + ORT_VERSION + '，逐層訓練）', vendor: 'wasm', fp16: false }, fingerprint: { backend: 'wasm-web', ort: ORT_VERSION }, processors: webnnProcs, webnnPresent: !!wn.webnn, note: cached ? '基底模型已在瀏覽器快取' : '基底模型（約 617MB）還沒有在瀏覽器快取；開始訓練時會向 ' + MODEL_URL + ' 下載' };
     },
     start,
-    status(p) { if (!svc) return { ok: true, state: 'idle', phase: state.phase }; const s = svc.status(p && p.jobId); if (s.ok) s.phase = (s.engPhase ? s.engPhase + '　' : '') + state.phase; if (s.ok) s.engStats = lastEng ? { ep: lastEng.stats.ep || null, fallback: lastEng.stats.fallback || null, created: lastEng.stats.created } : null; return s; },
+    status(p) { if (!svc) return { ok: true, state: 'idle', phase: state.phase }; const s = svc.status(p && p.jobId); if (s.ok) s.phase = (s.engPhase ? s.engPhase + '　' : '') + state.phase; if (s.ok) s.engStats = lastEng ? { ep: lastEng.stats.ep || null, step: lastEng.stats.step || null, fallback: lastEng.stats.fallback || [], created: lastEng.stats.created } : null; return s; },
     async pause(p) { if (!svc) return { ok: false, error: '沒有訓練工作' }; return svc.pause(p && p.jobId); },
     async stop(p) { if (!svc) return { ok: true }; return svc.stop(p && p.jobId); },
     async exportCheckpoint(p) { const s = svc || WT.createWebTrainService({ backend: null, store: ckptStore, makeData: null }); return s.exportCheckpoint(p.name); },

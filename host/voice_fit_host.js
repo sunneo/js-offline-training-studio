@@ -6,12 +6,13 @@
 //   loadSource() → { names: [代號], voices: [Float32Array(510*256)], userSamples: [Float32Array(16 kHz)], texts: [句子] }
 //   saveCheckpoint(name, state) / loadCheckpoint(name) → state|null（呼叫端決定存哪裡：IndexedDB 或檔案）
 //   saveResult(name, result) → 完成時寫入（matrix、recipe、loss 曲線）
+//   fallbackLog() → 字串陣列（可選）：Kokoro／ECAPA 的 session 退路鏈（webnn→webgpu→wasm）每一步的原因，狀態回報時附上
 // 注意：embed 與 synth 的 WebNN 處理器選擇由呼叫端決定（同 train_processor_core 的規則：不可用就退回 wasm 並說明）。
 const FIT = require('../../tts/voice_fit_core.js');
 
 function createVoiceFitHost(env) {
   let job = null, seq = 0;
-  const pub = (j) => j ? { ok: true, jobId: j.id, name: j.name, state: j.state, gen: j.gen, gens: j.gens, best: j.best, history: j.history.slice(-50), error: j.error || null, recipe: j.recipe || null } : { ok: true, state: 'idle' };
+  const pub = (j) => j ? { ok: true, jobId: j.id, name: j.name, state: j.state, gen: j.gen, gens: j.gens, best: j.best, history: j.history.slice(-50), error: j.error || null, recipe: j.recipe || null, fallback: (env.fallbackLog ? env.fallbackLog() : []) } : { ok: true, state: 'idle' };
   async function probe() {
     try { const s = await env.loadSource(); return { available: true, voices: s.names.length, userSamples: s.userSamples.length, texts: s.texts.length }; }
     catch (e) { return { available: false, reason: String((e && e.message) || e) }; }

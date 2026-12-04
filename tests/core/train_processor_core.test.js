@@ -1,49 +1,68 @@
 'use strict';
 // node renderer/src/studio-lib/tests/core/train_processor_core.test.js
-// 訓練處理器：預設 wasm 不變；WebNN 不可用／裝置未通過／session 建立失敗 → 退回 wasm 並記原因。不跑真模型（真 ORT／真 WebNN 見 INVESTIGATE）。
+// 訓練處理器退路鏈：webnn-<dev> → webgpu → wasm。每個位置都測：第一步成功、第一步失敗退到 webgpu、前兩步失敗退到 wasm、
+// 不可用直接跳過、預設（沒指定）完全不變。引擎層：失敗的步驟不重試、原因逐步累積在 stats.fallback（list）。不跑真模型。
 const TP = require('../../core/train_processor_core.js');
-let fail = 0; const ok = (c, n, e) => { if (!c) fail++; console.log((c ? 'ok   ' : 'FAIL ') + n + (e === undefined ? '' : '  ' + JSON.stringify(e).slice(0, 200))); };
-
+const E = require('../../core/qwen3_layered_engine.js');
+let fail = 0; const ok = (c, n, e) => { if (!c) fail++; console.log((c ? 'ok   ' : 'FAIL ') + n + (e === undefined ? '' : '  ' + JSON.stringify(e).slice(0, 220))); };
 const ml = { createContext: async () => ({}) };
-const r0 = TP.resolveTrainProcessor(undefined, {});
-ok(r0.processor === 'wasm' && r0.ep === 'wasm' && r0.reason === '', '沒指定 → wasm（預設不變）', r0);
-ok(TP.resolveTrainProcessor('wasm', { webnn: ml, devices: { npu: true } }).ep === 'wasm', 'wasm 不受 WebNN 影響');
-const rBad = TP.resolveTrainProcessor('webnn-npu', {});
-ok(rBad.ep === 'wasm' && /WebNN 不可用/.test(rBad.reason) && /退回/.test(rBad.reason), '沒有 navigator.ml → 退回 wasm 並說明', rBad);
-const rDev = TP.resolveTrainProcessor('webnn-gpu', { webnn: ml, devices: { npu: true, gpu: false, cpu: true } });
-ok(rDev.ep === 'wasm' && /gpu 裝置/.test(rDev.reason), 'gpu 未通過探測 → 退回', rDev);
-const rOk = TP.resolveTrainProcessor('webnn-npu', { webnn: ml, devices: { npu: true } });
-ok(rOk.ep === 'webnn' && rOk.deviceType === 'npu' && rOk.reason === '', 'npu 可用 → webnn/npu', rOk);
-ok(TP.resolveTrainProcessor('no-such', {}).processor === 'wasm', '不認得的名稱 → wasm 並說明');
+const ALL = { webnn: ml, devices: { npu: true, gpu: true, cpu: true }, webgpu: true };
+const chainOf = (r) => r.chain.map((c) => c.step).join('>');
 
-// session 建立：mock ORT，webnn 成功／失敗（算子不支援）
-function mockOrt(failWebnn) {
+// ---- 選擇器 ----
+const d = TP.resolveTrainProcessor(undefined, {});
+ok(d.processor === 'wasm' && d.ep === 'wasm' && d.reason === '' && chainOf(d) === 'wasm', '沒指定 → 只有 wasm，沒有原因（預設不變）', d);
+ok(chainOf(TP.resolveTrainProcessor('webnn-npu', ALL)) === 'webnn-npu>webgpu>wasm', '全部可用 → 鏈為 webnn-npu>webgpu>wasm');
+ok(TP.resolveTrainProcessor('webnn-npu', ALL).reason === '', '全部可用 → 沒有退回原因');
+const noWn = TP.resolveTrainProcessor('webnn-npu', { webgpu: true });
+ok(chainOf(noWn) === 'webgpu>wasm' && /WebNN 不可用/.test(noWn.reason), 'WebNN 不可用 → 跳過直接試 webgpu，原因記下', noWn.reasons);
+const devBad = TP.resolveTrainProcessor('webnn-gpu', { webnn: ml, devices: { npu: true, gpu: false, cpu: true }, webgpu: false });
+ok(chainOf(devBad) === 'wasm' && devBad.reasons.length === 2, 'gpu 裝置未通過且 webgpu 不可用 → 直接 wasm，兩個原因都記', devBad.reasons);
+ok(chainOf(TP.resolveTrainProcessor('webgpu', { webgpu: false })) === 'wasm', 'webgpu 不可用 → wasm');
+ok(chainOf(TP.resolveTrainProcessor('webgpu', { webgpu: true })) === 'webgpu>wasm', 'webgpu 可用 → webgpu>wasm');
+ok(TP.resolveTrainProcessor('no-such', {}).processor === 'wasm' && chainOf(TP.resolveTrainProcessor('no-such', {})) === 'wasm', '不認得的名稱 → wasm 並說明');
+
+// ---- session 退路：mock ORT，依 executionProviders 的 name 決定成功或失敗 ----
+function mockOrt(failSet) {
   const calls = [];
-  return { calls, InferenceSession: { create: async (bytes, opts) => { const ep = opts.executionProviders[0]; calls.push(ep); if (failWebnn && typeof ep === 'object') throw new Error('op Foo not supported'); return { ep }; } } };
+  return { calls, InferenceSession: { create: async (bytes, opts) => {
+    const e = opts.executionProviders[0]; const name = typeof e === 'string' ? e : (e.name === 'webnn' ? 'webnn-' + e.deviceType : e.name);
+    calls.push(name); if (failSet.includes(name)) throw new Error(name + ' 不支援這個算子'); return { ep: name }; } } };
 }
 (async () => {
-  const good = mockOrt(false);
-  const a = await TP.createSessionWithFallback(good, new Uint8Array(1), {}, { ep: 'webnn', deviceType: 'npu' });
-  ok(a.ep === 'webnn' && a.reason === '' && good.calls[0].name === 'webnn' && good.calls[0].deviceType === 'npu', 'webnn session 建立成功 → 用 webnn/npu', a.ep);
-  const bad = mockOrt(true);
-  const b = await TP.createSessionWithFallback(bad, new Uint8Array(1), {}, { ep: 'webnn', deviceType: 'gpu' });
-  ok(b.ep === 'wasm' && /op Foo not supported/.test(b.reason) && bad.calls[1] === 'wasm', 'webnn 建立失敗 → 重建 wasm 並記原因', b.reason);
-  const w = mockOrt(true);
-  const c = await TP.createSessionWithFallback(w, new Uint8Array(1), {}, { ep: 'wasm' });
-  ok(c.ep === 'wasm' && c.reason === '' && w.calls.length === 1 && w.calls[0] === 'wasm', 'wasm 路徑：只建一次、無原因');
+  const plan = TP.resolveTrainProcessor('webnn-npu', ALL);
+  // 位置 1：第一步成功
+  let o = mockOrt([]); let r = await TP.createSessionWithFallback(o, new Uint8Array(1), {}, plan);
+  ok(r.step === 'webnn-npu' && r.reasons.length === 0 && o.calls.length === 1, '位置 1：webnn-npu 成功，不退回', r.step);
+  // 位置 2：webnn 失敗 → webgpu 成功
+  o = mockOrt(['webnn-npu']); r = await TP.createSessionWithFallback(o, new Uint8Array(1), {}, plan);
+  ok(r.step === 'webgpu' && r.reasons.length === 1 && /webnn-npu/.test(r.reasons[0]), '位置 2：webnn 失敗 → webgpu，原因一行', r.reasons);
+  // 位置 3：webnn 與 webgpu 都失敗 → wasm
+  o = mockOrt(['webnn-npu', 'webgpu']); r = await TP.createSessionWithFallback(o, new Uint8Array(1), {}, plan);
+  ok(r.step === 'wasm' && r.reasons.length === 2 && o.calls.join('>') === 'webnn-npu>webgpu>wasm', '位置 3：前兩步失敗 → wasm，兩個原因都記', o.calls);
+  // 位置 4（最後）：wasm 也失敗 → 照實丟錯，不假裝成功
+  o = mockOrt(['webnn-npu', 'webgpu', 'wasm']); let thrown = null; try { await TP.createSessionWithFallback(o, new Uint8Array(1), {}, plan); } catch (e) { thrown = e; }
+  ok(!!thrown && /wasm/.test(thrown.message), '最後一步 wasm 也失敗 → 丟出錯誤', thrown && thrown.message);
+  // 舊呼叫方式（沒有 chain，只有 ep）：wasm 直接成功
+  o = mockOrt([]); r = await TP.createSessionWithFallback(o, new Uint8Array(1), {}, { ep: 'wasm' });
+  ok(r.ep === 'wasm' && r.reasons.length === 0 && o.calls.length === 1, '舊呼叫（只給 ep）→ wasm 只建一次', o.calls);
 
-  // 引擎：webnn 失敗後整個引擎改回 wasm（webnnOff），stats.fallback 有原因
-  const E = require('../../core/qwen3_layered_engine.js');
+  // ---- 引擎：退路鏈、失敗步驟不重試、stats.fallback 是 list ----
   const M = { ix: { inits: new Map([['model.embed_tokens.weight_quantized', { dims: [6400] }]]) } };
-  const eng = new E.LayeredEngine({ ort: mockOrt(true), ep: 'webnn', deviceType: 'npu', M, T: 8, rank: 8, layers: 1, keepSessions: true });
-  // 直接呼叫內部建立（layerSource 給位元組，不建真圖）
-  eng.layerSource = async () => new Uint8Array(1);
+  const mkEng = (ort, plan2) => { const eng = new E.LayeredEngine({ ort, ep: plan2 ? plan2.chain[0].ep : 'wasm', deviceType: plan2 ? plan2.chain[0].deviceType : null, plan: plan2, M, T: 8, rank: 8, layers: 1, keepSessions: true }); eng.layerSource = async () => new Uint8Array(1); return eng; };
+  let eng = mkEng(mockOrt(['webnn-npu']), plan);
   await eng._session('F', 0); await eng._session('B', 0);
-  ok(eng.webnnOff === true && /op Foo/.test(eng.stats.fallback || '') && eng.stats.created === 2, '引擎：webnn 失敗 → 整體改 wasm 並記原因', eng.stats);
-  const eng2 = new E.LayeredEngine({ ort: mockOrt(false), ep: 'wasm', M, T: 8, rank: 8, layers: 1 });
-  eng2.layerSource = async () => new Uint8Array(1);
-  await eng2._session('F', 0);
-  ok(eng2.webnnOff === false && eng2.stats.fallback === undefined && eng2.stats.ep === undefined, '引擎預設 wasm：行為與原本相同（不設 stats.ep／fallback）');
+  ok(eng.stats.step === 'webgpu' && eng.chainPos === 1 && Array.isArray(eng.stats.fallback) && eng.stats.fallback.length === 1, '引擎：webnn 失敗 → webgpu；之後各層不再試 webnn（只記一次）', { step: eng.stats.step, fb: eng.stats.fallback.length });
+  ok(eng.ort.calls.join('>') === 'webnn-npu>webgpu>webgpu', '引擎：失敗步驟只試一次，之後直接用 webgpu', eng.ort.calls);
+  eng = mkEng(mockOrt(['webnn-npu', 'webgpu']), plan);
+  await eng._session('F', 0);
+  ok(eng.stats.step === 'wasm' && eng.stats.fallback.length === 2, '引擎：webnn、webgpu 都失敗 → wasm，原因兩筆', eng.stats.fallback);
+  eng = mkEng(mockOrt([]), plan);
+  await eng._session('F', 0);
+  ok(eng.stats.step === 'webnn-npu' && eng.stats.fallback === undefined, '引擎：第一步成功 → 沒有 fallback');
+  eng = new E.LayeredEngine({ ort: mockOrt([]), ep: 'wasm', M, T: 8, rank: 8, layers: 1 }); eng.layerSource = async () => new Uint8Array(1);
+  await eng._session('F', 0);
+  ok(eng.stats.step === undefined && eng.stats.fallback === undefined && eng.ort.calls[0] === 'wasm', '預設 wasm（沒有 plan）：走原本路徑，不設 step／fallback');
 
   console.log(fail ? fail + ' 項失敗' : '全部通過'); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.log('FAIL 例外', e && e.stack); process.exit(1); });

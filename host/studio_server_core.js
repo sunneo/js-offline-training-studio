@@ -573,11 +573,11 @@
                     S.lastSym = r.jobId; log('開始 ' + kind + ' 訓練 → ' + kind + '/' + name + '（' + r.total + ' 段）'); return ok(Object.assign({ sym: true }, r));
                 }
                 // ---- 網頁版頁內訓練（wasm-web）：沒有子行程，由 h.webTrain 在頁面裡跑 ----
-                const wantWeb = (b) => !!h.webTrain && (/^(wasm-web|webnn-(npu|gpu|cpu))$/.test(String((b && b.backend) || '')) || !h.desktop);
+                const wantWeb = (b) => !!h.webTrain && (/^(wasm-web|webgpu|webnn-(npu|gpu|cpu))$/.test(String((b && b.backend) || '')) || !h.desktop);
                 // 網頁處理器（頁內 WebAssembly）訓練：沒有子行程，由 h.webTrain 在頁面裡跑。桌面版的 Python／GPU 後端不能用時，「自動」會退到這裡（fallback 說明寫進回傳與紀錄）
                 const startWeb = async (b, fb) => {
                     const name = String(b.name || ''); if (!name || !Asset.safeName(name)) return bad(400, '請先填一個合法的名稱（不可含斜線或 ..）');
-                    const cfg = Object.assign({}, b.cfg || {}); if (/^webnn-(npu|gpu|cpu)$/.test(String(b.backend || ''))) cfg.processor = String(b.backend); if (fb) { cfg.steps = Number(cfg.steps) > 0 ? cfg.steps : 100; cfg.lr = Number(cfg.lr) > 0 ? cfg.lr : 0.001; }
+                    const cfg = Object.assign({}, b.cfg || {}); if (/^(webnn-(npu|gpu|cpu)|webgpu)$/.test(String(b.backend || ''))) cfg.processor = String(b.backend); if (fb) { cfg.steps = Number(cfg.steps) > 0 ? cfg.steps : 100; cfg.lr = Number(cfg.lr) > 0 ? cfg.lr : 0.001; }
                     const r = await h.webTrain.start({ name, cfg, resume: !!b.resume, fromAsset: b.fromAsset || cfg.fromAsset });
                     if (!r || r.ok === false) { log('網頁版訓練沒有啟動：' + (r && r.error), { level: 'error' }); return bad(409, (fb ? '桌面版的 Python 後端不能用（' + fb.slice(0, 160) + '），已自動改用網頁處理器，但它也沒有啟動：' : '') + ((r && r.error) || '啟動失敗')); }
                     S.lastTrain = r.jobId; S.webJob = r.jobId; S.webName = name;
