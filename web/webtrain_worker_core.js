@@ -6,7 +6,14 @@
  *  https://huggingface.co/onnx-community/Qwen3-0.6B-ONNX/resolve/main/onnx/model_quantized.onnx）；快取沒有才由使用者的瀏覽器向同一個網址下載（約 617MB，並寫回同一個快取，之後 AI 助理也能用）。
  *  找不到時回具體原因，不假裝。
  *  env 注入：importModule(url)、caches、indexedDB、fetch、now。 */
-const Q = require('../core/qwen3_graph.js'), E = require('../core/qwen3_layered_engine.js'), SW = require('../core/swap_store.js'), BW = require('../host/backend_wasm_web.js'), WT = require('./web_train_core.js'), Asset = require('../core/asset_core.js');
+const Q = require('../core/qwen3_graph.js'), E = require('../core/qwen3_layered_engine.js'), SW = require('../core/swap_store.js'), BW = require('../host/backend_wasm_web.js'), WT = require('./web_train_core.js'), Asset = require('../core/asset_core.js'), TP = require('../core/train_processor_core.js');
+// WebNN 探測：每個裝置試一次 createContext（只探測、不跑算子）。env.navigator 沒有 ml 時全部回 false
+async function probeWebnnDevices(env) {
+  const ml = env && env.navigator && env.navigator.ml; const devices = { npu: false, gpu: false, cpu: false };
+  if (!ml || typeof ml.createContext !== 'function') return { webnn: undefined, devices };
+  for (const d of ['npu', 'gpu', 'cpu']) { try { await ml.createContext({ deviceType: d }); devices[d] = true; } catch (e) { devices[d] = false; } }
+  return { webnn: ml, devices };
+}
 
 const MODEL_REPO = 'onnx-community/Qwen3-0.6B-ONNX', MODEL_URL = 'https://huggingface.co/' + MODEL_REPO + '/resolve/main/onnx/model_quantized.onnx';
 const ORT_VERSION = '1.22.0', ORT_URL = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@' + ORT_VERSION + '/dist/ort.wasm.min.mjs', ORT_BASE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@' + ORT_VERSION + '/dist/';
@@ -78,15 +85,18 @@ function createWorkerHost(env) {
     if (p.testHooks && p.testHooks.remoteHost) remoteHost = p.testHooks.remoteHost;
     let M; try { M = await loadModelBytes(p.testHooks && p.testHooks.modelUrl); } catch (e) { setPhase(''); return { ok: false, error: '找不到可用的 Qwen3-0.6B q8 模型：' + String((e && e.message) || e) + '。網頁版訓練使用 AI 助理載入的同一個模型來源（' + MODEL_URL + '）；請先到 AI 助理載入 Qwen3 0.6B 一次，或檢查網路後重試' }; }
     let O; try { O = await loadOrt(); } catch (e) { setPhase(''); return { ok: false, error: '無法載入 onnxruntime-web（' + ORT_URL + '）：' + String((e && e.message) || e) }; }
+    // 處理器：沒指定或 'wasm' 時與原本完全相同；webnn-* 不可用時退回 wasm 並在回傳的 reason 說明
+    const plan = TP.resolveTrainProcessor(cfg.processor, String(cfg.processor || '').indexOf('webnn') === 0 ? await probeWebnnDevices(env) : null);
     cfg.compat = { base: modelMeta.base, base_sha256: modelMeta.base_sha256, rank: cfg.rank, alpha: cfg.alpha, target_modules: ['q', 'k', 'v', 'o', 'gate', 'up', 'down'], prompt_format_version: 1, tool_catalog_sha256: 'none' };
     const layerStore = cfg.swap ? SW.createIdbSwap({ indexedDB: env.indexedDB, quotaBytes: 3 * 1073741824, dbName: 'fa-train-swap' }) : null;
     const backend = BW.createWasmWebBackend({ engineFactory: async (c) => {
-      const eng = new E.LayeredEngine({ ort: O, ep: 'wasm', M, T: c.seqLen, rank: c.rank, layers: 28, lr: c.lr, keepSessions: !layerStore, headChunks: 8,
+      const eng = new E.LayeredEngine({ ort: O, ep: plan.ep, deviceType: plan.deviceType, M, T: c.seqLen, rank: c.rank, layers: 28, lr: c.lr, keepSessions: !layerStore, headChunks: 8,
         layerSource: layerStore ? SW.createSwapLayerSource(layerStore, async (kind, l) => { const G = require('../core/onnx_grad_core.js'); const b = kind === 'F' ? Q.buildLayerF(M, l, c.seqLen, c.rank) : kind === 'B' ? Q.buildLayerB(M, l, c.seqLen, c.rank) : Q.buildHead(M, c.seqLen, { headChunks: 8 }); return G.toOnnx(b.g, { name: kind + l }); }, 'k:' + modelMeta.base_sha256 + ':' + c.seqLen + ':' + c.rank + ':') : null });
       eng.initParams(null, c.seed || 7); return eng;
     } });
     svc = WT.createWebTrainService({ backend, store: ckptStore, makeData, yieldFn: () => new Promise((r) => setTimeout(r, 0)) });
     setPhase('準備訓練'); const r = await svc.start({ name: p.name, cfg, resume: !!p.resume }); if (!r.ok) setPhase(''); else setPhase('訓練中');
+    if (r.ok) { r.processor = plan.processor; if (plan.reason) r.processorReason = plan.reason; }
     return r;
   }
 
@@ -94,7 +104,7 @@ function createWorkerHost(env) {
     async probe() {
       if (typeof WebAssembly !== 'object') return { available: false, reason: '這個瀏覽器沒有 WebAssembly', device: { name: '' }, fingerprint: { backend: 'wasm-web' } };
       const cached = await cachedModel();
-      return { available: true, reason: '', device: { name: 'WebAssembly 處理器（onnxruntime-web ' + ORT_VERSION + '，逐層訓練）', vendor: 'wasm', fp16: false }, fingerprint: { backend: 'wasm-web', ort: ORT_VERSION }, note: cached ? '基底模型已在瀏覽器快取' : '基底模型（約 617MB）還沒有在瀏覽器快取；開始訓練時會向 ' + MODEL_URL + ' 下載' };
+      return { available: true, reason: '', device: { name: 'WebAssembly 處理器（onnxruntime-web ' + ORT_VERSION + '，逐層訓練）', vendor: 'wasm', fp16: false }, fingerprint: { backend: 'wasm-web', ort: ORT_VERSION }, processors: Object.keys(TP.PROCESSORS), webnnPresent: !!(env.navigator && env.navigator.ml), note: cached ? '基底模型已在瀏覽器快取' : '基底模型（約 617MB）還沒有在瀏覽器快取；開始訓練時會向 ' + MODEL_URL + ' 下載' };
     },
     start,
     status(p) { if (!svc) return { ok: true, state: 'idle', phase: state.phase }; const s = svc.status(p && p.jobId); if (s.ok) s.phase = (s.engPhase ? s.engPhase + '　' : '') + state.phase; return s; },
