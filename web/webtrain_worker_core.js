@@ -115,7 +115,7 @@ function createWorkerHost(env) {
       const cached = await cachedModel();
       const wn = await probeWebnnDevices(env);
       // 每個 WebNN 處理器的可用性（createContext 探測）；列在清單裡，預設不選
-            const webnnProcs = ['npu', 'gpu', 'cpu'].map((d) => ({ id: 'webnn-' + d, available: !!wn.devices[d], reason: wn.devices[d] ? '' : (wn.webnn ? 'WebNN 的 ' + d + ' 裝置沒有通過 createContext 探測' : '這個瀏覽器沒有 WebNN（桌面版：AI 助理設定的 WebNN 開關；網頁版：chrome://flags 開啟後重新啟動）') })).concat([{ id: 'webgpu', available: !!wn.webgpu, reason: wn.webgpu ? '' : 'WebGPU 不可用（navigator.gpu 或 requestAdapter 失敗）' }]);
+            const webnnProcs = ['npu', 'gpu', 'cpu'].map((d) => ({ id: 'webnn-' + d, note: d === 'npu' ? 'NPU：實驗，數值與 CPU 不符（2026-12-04 實測）' : '', available: !!wn.devices[d], reason: wn.devices[d] ? '' : (wn.webnn ? 'WebNN 的 ' + d + ' 裝置沒有通過 createContext 探測' : '這個瀏覽器沒有 WebNN（桌面版：AI 助理設定的 WebNN 開關；網頁版：chrome://flags 開啟後重新啟動）') })).concat([{ id: 'webgpu', available: !!wn.webgpu, reason: wn.webgpu ? '' : 'WebGPU 不可用（navigator.gpu 或 requestAdapter 失敗）' }]);
       return { available: true, reason: '', device: { name: 'WebAssembly 處理器（onnxruntime-web ' + ORT_VERSION + '，逐層訓練）', vendor: 'wasm', fp16: false }, fingerprint: { backend: 'wasm-web', ort: ORT_VERSION }, processors: webnnProcs, webnnPresent: !!wn.webnn, note: cached ? '基底模型已在瀏覽器快取' : '基底模型（約 617MB）還沒有在瀏覽器快取；開始訓練時會向 ' + MODEL_URL + ' 下載' };
     },
     start,
