@@ -17,7 +17,13 @@ async function probeWebnnDevices(env) {
 }
 
 const MODEL_REPO = 'onnx-community/Qwen3-0.6B-ONNX', MODEL_URL = 'https://huggingface.co/' + MODEL_REPO + '/resolve/main/onnx/model_quantized.onnx';
-const ORT_VERSION = '1.22.0', ORT_URL = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@' + ORT_VERSION + '/dist/ort.wasm.min.mjs', ORT_BASE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@' + ORT_VERSION + '/dist/';
+const ORT_VERSION = '1.22.0', ORT_URL = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@' + ORT_VERSION + '/dist/ort.wasm.min.mjs';
+// 處理器 → ORT 套件檔：wasm 用原本的 wasm-only 版（預設不變）；webnn-*／webgpu 用含 WebGPU／WebNN 執行提供者的 webgpu 版（同一個 CDN、同一版本）。
+// wasm-only 版沒有註冊 webnn／webgpu，會得到 '[webnn] backend not found'（2026-12-04 實跑確認）。
+const ORT_BUNDLE = { wasm: 'ort.wasm.min.mjs', jsep: 'ort.webgpu.min.mjs' };
+function ortBundleFor(processor) { const p = String(processor || ''); return (p === '' || p === 'wasm') ? ORT_BUNDLE.wasm : ORT_BUNDLE.jsep; }
+const ORT_BASE_CDN = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@' + ORT_VERSION + '/dist/';
+const ORT_BASE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@' + ORT_VERSION + '/dist/';
 const TF_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.5/+esm';
 const CACHE_NAME = 'transformers-cache';
 const mb = (x) => (x / 1048576).toFixed(0) + 'MB';
@@ -55,7 +61,8 @@ function createWorkerHost(env) {
     modelMeta = { base: 'Qwen/Qwen3-0.6B（' + MODEL_REPO + ' q8）', base_sha256: 'q8-' + bytes.length + '-' + h.toString(16) };
     return model;
   }
-  async function loadOrt() { if (!ort) { setPhase('載入 onnxruntime-web ' + ORT_VERSION); ort = await env.importModule(ORT_URL); ort.env.wasm.wasmPaths = ORT_BASE; ort.env.wasm.numThreads = 1; } return ort; }
+  const ortByBundle = {};
+  async function loadOrt(bundle) { const url = ORT_BASE_CDN + (bundle || ORT_BUNDLE.wasm); if (!ortByBundle[url]) { setPhase('載入 onnxruntime-web ' + ORT_VERSION + '（' + (bundle || ORT_BUNDLE.wasm) + '）'); ortByBundle[url] = await env.importModule(url); ortByBundle[url].env.wasm.wasmPaths = ORT_BASE; ortByBundle[url].env.wasm.numThreads = 1; } return ortByBundle[url]; }
   let remoteHost = null;   // 測試掛鉤：分詞器檔案改從這個主機取（預設 huggingface.co）
   async function getTok() {
     if (!tokP) tokP = (async () => { setPhase('載入分詞器'); const tf = await env.importModule(TF_URL); tf.env.allowLocalModels = false; if (remoteHost) tf.env.remoteHost = remoteHost; return tf.AutoTokenizer.from_pretrained(MODEL_REPO); })();
@@ -85,7 +92,7 @@ function createWorkerHost(env) {
     const cfg = Object.assign({ seqLen: 64, rank: 8, steps: 100, lr: 0.001, swap: true }, p.cfg || {}); cfg.alpha = 2 * cfg.rank; cfg.rows = p.rows;
     if (p.testHooks && p.testHooks.remoteHost) remoteHost = p.testHooks.remoteHost;
     let M; try { M = await loadModelBytes(p.testHooks && p.testHooks.modelUrl); } catch (e) { setPhase(''); return { ok: false, error: '找不到可用的 Qwen3-0.6B q8 模型：' + String((e && e.message) || e) + '。網頁版訓練使用 AI 助理載入的同一個模型來源（' + MODEL_URL + '）；請先到 AI 助理載入 Qwen3 0.6B 一次，或檢查網路後重試' }; }
-    let O; try { O = await loadOrt(); } catch (e) { setPhase(''); return { ok: false, error: '無法載入 onnxruntime-web（' + ORT_URL + '）：' + String((e && e.message) || e) }; }
+    let O; try { O = await loadOrt(ortBundleFor(cfg.processor)); } catch (e) { setPhase(''); return { ok: false, error: '無法載入 onnxruntime-web（' + ORT_URL + '）：' + String((e && e.message) || e) }; }
     // 處理器：沒指定或 'wasm' 時與原本完全相同；webnn-* 不可用時退回 wasm 並在回傳的 reason 說明
     const wantP = String(cfg.processor || ''); const plan = TP.resolveTrainProcessor(cfg.processor, (wantP && wantP !== 'wasm') ? await probeWebnnDevices(env) : null);
     cfg.compat = { base: modelMeta.base, base_sha256: modelMeta.base_sha256, rank: cfg.rank, alpha: cfg.alpha, target_modules: ['q', 'k', 'v', 'o', 'gate', 'up', 'down'], prompt_format_version: 1, tool_catalog_sha256: 'none' };
@@ -121,4 +128,4 @@ function createWorkerHost(env) {
   return { handle: async (op, p) => { if (!api[op]) throw new Error('未知操作 ' + op); return api[op](p || {}); }, layoutRow, state };
 }
 
-module.exports = { createWorkerHost, layoutRow, MODEL_URL, MODEL_REPO, ORT_URL };
+module.exports = { createWorkerHost, layoutRow, MODEL_URL, MODEL_REPO, ORT_URL, ORT_BUNDLE, ortBundleFor, ORT_BASE_CDN };
