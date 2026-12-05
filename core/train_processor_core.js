@@ -16,6 +16,12 @@ const PROCESSORS = {
   'webnn-cpu':   { chain: ['webnn-cpu', 'webgpu', 'wasm'], label: 'WebNN（CPU）' },
 };
 const DEFAULT_PROCESSOR = 'wasm';
+// WebNN 總開關（2026-12-06 使用者決定：WebNN 不成熟，只留設計、不在 GUI 與功能中啟用）。false＝webnn-* 不加入任何鏈：不探測、不試、不記原因，退回 webgpu／wasm。
+// 要重新啟用改成 true（或測試時呼叫 setWebnnEnabledForTest(true)）。
+const WEBNN_ENABLED = false;
+let webnnOn = WEBNN_ENABLED;
+function webnnEnabled() { return webnnOn; }
+function setWebnnEnabledForTest(v) { webnnOn = !!v; }
 const STEP = {
   'wasm':   { ep: 'wasm', deviceType: null, graphOpt: 'disabled', label: 'WebAssembly 處理器' },
   'webgpu': { ep: 'webgpu', deviceType: null, graphOpt: 'basic', label: 'WebGPU（ORT webgpu EP）' },
@@ -36,9 +42,11 @@ function webnnStatus(env) {
 // ep／deviceType 是 chain[0]；reason 是 reasons 串起來的一行（空字串表示照第一步執行、沒有退回）。
 function resolveTrainProcessor(wanted, env) {
   const req = (wanted === undefined || wanted === null || wanted === '') ? DEFAULT_PROCESSOR : String(wanted);
-  const spec = PROCESSORS[req];
+  // WebNN 總開關關閉：webnn-* 直接當成 webgpu（鏈的下一步），不記 WebNN 原因
+  const eff = (!webnnOn && req.indexOf('webnn-') === 0) ? 'webgpu' : req;
+  const spec = PROCESSORS[eff];
   if (!spec) return finish(DEFAULT_PROCESSOR, PROCESSORS[DEFAULT_PROCESSOR].chain, [], env, '不認得的處理器「' + req + '」', req);
-  return finish(req, spec.chain, [], env, null, req);
+  return finish(eff, spec.chain, [], env, null, req);
 }
 
 function finish(processor, chainNames, reasons, env, unknownNote, requested) {
@@ -53,7 +61,8 @@ function finish(processor, chainNames, reasons, env, unknownNote, requested) {
       else rs.push('WebGPU 不可用（navigator.gpu 或 requestAdapter 不可用）');
       continue;
     }
-    // WebNN 步驟
+    // WebNN 步驟（總開關關閉時直接跳過：不記原因、不探測）
+    if (!webnnOn) continue;
     if (!wn.present) rs.push('WebNN 不可用（這個環境沒有 navigator.ml；桌面版需開啟 WebNN，網頁版需在 chrome://flags 開啟）');
     else if (!wn.devices[s.deviceType]) rs.push('WebNN 的 ' + s.deviceType + ' 裝置沒有通過 createContext 探測');
     else chain.push(stepOut(name));
@@ -86,4 +95,4 @@ async function createSessionWithFallback(ort, bytes, opts, plan) {
   throw new Error('沒有可用的執行步驟');
 }
 
-module.exports = { PROCESSORS, DEFAULT_PROCESSOR, STEP, resolveTrainProcessor, createSessionWithFallback, webnnStatus };
+module.exports = { PROCESSORS, DEFAULT_PROCESSOR, STEP, resolveTrainProcessor, createSessionWithFallback, webnnStatus, WEBNN_ENABLED, webnnEnabled, setWebnnEnabledForTest };

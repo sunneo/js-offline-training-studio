@@ -11,7 +11,7 @@ const Q = require('../core/qwen3_graph.js'), E = require('../core/qwen3_layered_
 async function probeWebnnDevices(env) {
   const ml = env && env.navigator && env.navigator.ml; const devices = { npu: false, gpu: false, cpu: false };
   let webgpu = false; try { webgpu = !!(env && env.navigator && env.navigator.gpu && await env.navigator.gpu.requestAdapter()); } catch (e) { webgpu = false; }
-  if (!ml || typeof ml.createContext !== 'function') return { webnn: undefined, devices, webgpu };
+  if (!ml || typeof ml.createContext !== 'function' || !TP.webnnEnabled()) return { webnn: undefined, devices, webgpu };
   for (const d of ['npu', 'gpu', 'cpu']) { try { await ml.createContext({ deviceType: d }); devices[d] = true; } catch (e) { devices[d] = false; } }
   return { webnn: ml, devices, webgpu };
 }
@@ -21,7 +21,7 @@ const ORT_VERSION = '1.22.0', ORT_URL = 'https://cdn.jsdelivr.net/npm/onnxruntim
 // 處理器 → ORT 套件檔：wasm 用原本的 wasm-only 版（預設不變）；webnn-*／webgpu 用含 WebGPU／WebNN 執行提供者的 webgpu 版（同一個 CDN、同一版本）。
 // wasm-only 版沒有註冊 webnn／webgpu，會得到 '[webnn] backend not found'（2026-12-04 實跑確認）。
 const ORT_BUNDLE = { wasm: 'ort.wasm.min.mjs', jsep: 'ort.webgpu.min.mjs' };
-function ortBundleFor(processor) { const p = String(processor || ''); return (p === '' || p === 'wasm') ? ORT_BUNDLE.wasm : ORT_BUNDLE.jsep; }
+function ortBundleFor(processor) { const p = String(processor || ''); return (p === '' || p === 'wasm' || (p.indexOf('webnn-') === 0 && !TP.webnnEnabled())) ? ORT_BUNDLE.wasm : ORT_BUNDLE.jsep; }
 const ORT_BASE_CDN = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@' + ORT_VERSION + '/dist/';
 const ORT_BASE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@' + ORT_VERSION + '/dist/';
 const TF_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.5/+esm';
@@ -115,7 +115,7 @@ function createWorkerHost(env) {
       const cached = await cachedModel();
       const wn = await probeWebnnDevices(env);
       // 每個 WebNN 處理器的可用性（createContext 探測）；列在清單裡，預設不選
-            const webnnProcs = ['npu', 'gpu', 'cpu'].map((d) => ({ id: 'webnn-' + d, note: d === 'npu' ? 'NPU：實驗，數值與 CPU 不符（2026-12-04 實測）' : '', available: !!wn.devices[d], reason: wn.devices[d] ? '' : (wn.webnn ? 'WebNN 的 ' + d + ' 裝置沒有通過 createContext 探測' : '這個瀏覽器沒有 WebNN（桌面版：AI 助理設定的 WebNN 開關；網頁版：chrome://flags 開啟後重新啟動）') })).concat([{ id: 'webgpu', available: !!wn.webgpu, reason: wn.webgpu ? '' : 'WebGPU 不可用（navigator.gpu 或 requestAdapter 失敗）' }]);
+            const webnnProcs = !TP.webnnEnabled() ? [] : ['npu', 'gpu', 'cpu'].map((d) => ({ id: 'webnn-' + d, note: d === 'npu' ? 'NPU：實驗，數值與 CPU 不符（2026-12-04 實測）' : '', available: !!wn.devices[d], reason: wn.devices[d] ? '' : (wn.webnn ? 'WebNN 的 ' + d + ' 裝置沒有通過 createContext 探測' : '這個瀏覽器沒有 WebNN（桌面版：AI 助理設定的 WebNN 開關；網頁版：chrome://flags 開啟後重新啟動）') })).concat([{ id: 'webgpu', available: !!wn.webgpu, reason: wn.webgpu ? '' : 'WebGPU 不可用（navigator.gpu 或 requestAdapter 失敗）' }]);
       return { available: true, reason: '', device: { name: 'WebAssembly 處理器（onnxruntime-web ' + ORT_VERSION + '，逐層訓練）', vendor: 'wasm', fp16: false }, fingerprint: { backend: 'wasm-web', ort: ORT_VERSION }, processors: webnnProcs, webnnPresent: !!wn.webnn, note: cached ? '基底模型已在瀏覽器快取' : '基底模型（約 617MB）還沒有在瀏覽器快取；開始訓練時會向 ' + MODEL_URL + ' 下載' };
     },
     start,

@@ -3,6 +3,7 @@
 // 訓練處理器退路鏈：webnn-<dev> → webgpu → wasm。每個位置都測：第一步成功、第一步失敗退到 webgpu、前兩步失敗退到 wasm、
 // 不可用直接跳過、預設（沒指定）完全不變。引擎層：失敗的步驟不重試、原因逐步累積在 stats.fallback（list）。不跑真模型。
 const TP = require('../../core/train_processor_core.js');
+TP.setWebnnEnabledForTest(true); // 既有測試是 WebNN 開啟時的行為（正式程式 WEBNN_ENABLED 為 false）；關閉的行為在檔尾測
 const E = require('../../core/qwen3_layered_engine.js');
 let fail = 0; const ok = (c, n, e) => { if (!c) fail++; console.log((c ? 'ok   ' : 'FAIL ') + n + (e === undefined ? '' : '  ' + JSON.stringify(e).slice(0, 220))); };
 const ml = { createContext: async () => ({}) };
@@ -64,5 +65,11 @@ function mockOrt(failSet) {
   await eng._session('F', 0);
   ok(eng.stats.step === undefined && eng.stats.fallback === undefined && eng.ort.calls[0] === 'wasm', '預設 wasm（沒有 plan）：走原本路徑，不設 step／fallback');
 
+  // ---- 總開關關閉（正式設定 WEBNN_ENABLED＝false）：webnn-* 不進鏈、不探測、不記原因 ----
+  TP.setWebnnEnabledForTest(false);
+  { const r = TP.resolveTrainProcessor('webnn-gpu', ALL); ok(!chainOf(r).includes('webnn') && r.processor !== 'webnn-gpu' && !(r.reasons || []).some((x) => /WebNN/.test(x)), '關閉：webnn-gpu 不進鏈，沒有 WebNN 原因', { chain: chainOf(r), reasons: r.reasons }); }
+  { const r = TP.resolveTrainProcessor('webnn-npu', null); ok(chainOf(r) === 'wasm' && !r.reason.includes('WebNN'), '關閉：webnn-npu 沒有探測結果也退回 wasm，不記 WebNN 原因', chainOf(r)); }
+  ok(TP.WEBNN_ENABLED === false && TP.webnnEnabled() === false, '預設 WEBNN_ENABLED 為 false');
+  TP.setWebnnEnabledForTest(true);
   console.log(fail ? fail + ' 項失敗' : '全部通過'); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.log('FAIL 例外', e && e.stack); process.exit(1); });
