@@ -55,6 +55,29 @@ label{display:block;margin:4px 0 0;color:var(--mut);font-size:12px}input[type=te
 #menu{position:fixed;z-index:9;background:var(--bg);border:1px solid var(--bd);border-radius:6px;box-shadow:0 4px 14px #0004;display:none;min-width:130px}
 #menu div{padding:5px 12px;cursor:pointer}#menu div:hover{background:var(--hl)}
 canvas{width:100%;height:60px;border:1px solid var(--bd);border-radius:4px;background:var(--sf)}
+
+/* ---- AI 助理面板（版面）：標籤欄＋控制欄；窄視窗改成單欄。只改版面，不改行為；元素 id 與class 保留給邏輯用 ---- */
+#gdAIBody{display:flex;flex-direction:column;gap:12px;max-width:880px;margin-top:10px}
+.gd-arow{display:grid;grid-template-columns:minmax(76px,112px) minmax(0,1fr);gap:6px 14px;align-items:center}
+.gd-alab{color:var(--mut);font-size:12px;font-weight:600;white-space:nowrap}
+.gd-actl{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.gd-or{color:var(--mut);font-size:12px}
+.gd-ai input[type=file]{border:0;padding:0;background:none;font-size:12px;max-width:100%;min-width:0}
+.gd-ai input[type=file]::file-selector-button{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--bd);border-radius:5px;padding:4px 12px;margin-right:8px;cursor:pointer}
+.gd-ai input[type=file]::file-selector-button:hover{border-color:var(--ac)}
+#gdAIPath{flex:1 1 200px;min-width:0;width:auto;padding:4px 8px}
+.gd-seg{display:inline-flex;flex-wrap:wrap;border:1px solid var(--bd);border-radius:6px;overflow:hidden;background:var(--bg)}
+.gd-seg label{display:inline-flex;align-items:center;gap:6px;padding:5px 12px;cursor:pointer;font-size:12px;color:var(--fg)}
+.gd-seg label+label{border-left:1px solid var(--bd)}
+.gd-seg label:has(input:checked){background:var(--hl);box-shadow:inset 0 -2px 0 var(--ac)}
+.gd-seg input{margin:0;padding:0;border:0;background:none;accent-color:var(--ac)}
+#gdAIText{width:100%;min-height:96px;resize:vertical;padding:8px 10px;line-height:1.5;font-size:13px}
+.gd-sendrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding-top:2px}
+.gd-sendrow button.pri{padding:5px 16px;font-weight:600}
+.gd-hintrow{display:flex;flex-direction:column;gap:6px;color:var(--mut);font-size:12px}
+#gdAILog{margin-top:4px;font-size:13px;line-height:1.6;display:flex;flex-direction:column;gap:2px}
+@media (max-width:560px){.gd-arow{grid-template-columns:1fr;gap:4px}.gd-alab{margin-top:4px}#gdAIPath{flex-basis:100%}.gd-or{flex-basis:100%;text-align:center}}
+.gd-arow.gd-atop{align-items:start}.gd-arow.gd-atop .gd-alab{padding-top:8px}
 </style></head><body>
 __SHIM__
 <header><b>🏭 離線訓練工作室</b><span class="badge" id="mode">載入中…</span><span class="sp"></span>
@@ -1325,21 +1348,22 @@ function assistantPanel(){
   var prev=h('pre',{id:'gdAIPreview',style:'display:none;white-space:pre-wrap;font-size:12px;max-height:160px;overflow:auto;border:1px solid #888;padding:6px'});
   var consent=h('input',{type:'checkbox',id:'gdAIConsent'});
   var consentRow=h('label',{id:'gdAIConsentRow',style:'display:none'},[consent,h('span',{text:' 同意送出上面「將送出的內容」（只送這些）'})]);
-  var txt=h('textarea',{id:'gdAIText',rows:'2','aria-label':'你想做什麼',placeholder:'例如：我有這個資料，我希望拿來訓練，幫我達成'});
-  var sendBtn=h('button',{type:'button',id:'gdAISend',text:'送出（請助理判斷）',onclick:function(){go(txt.value)}});
+  var txt=h('textarea',{id:'gdAIText',rows:'4','aria-label':'你想做什麼',placeholder:'例如：我有這個資料，我希望拿來訓練，幫我達成'});
+  var sendBtn=h('button',{type:'button',id:'gdAISend','class':'pri',text:'送出（請助理判斷）',onclick:function(){go(txt.value)}});
   var okBtn=h('button',{type:'button',id:'gdAIOk',style:'display:none',text:'確認',onclick:function(){go('好')}});
   var noBtn=h('button',{type:'button',id:'gdAINo',style:'display:none',text:'換一個',onclick:function(){go('換一個')}});
   var rep=h('pre',{id:'gdAIReport',style:'display:none;white-space:pre-wrap;font-size:12px;max-height:260px;overflow:auto;border:1px solid #888;padding:6px'});
   var log=h('div',{id:'gdAILog',role:'status','aria-live':'polite',style:'margin-top:6px;font-size:13px'});
-  body.appendChild(h('div',{'class':'gd-note',text:'助理只會把引導入口填好，等你確認；不會自動開始訓練。'}));
-  body.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'資料：'}),pick,h('span',{text:' 或 '}),pickDir]));
+  body.appendChild(h('div',{'class':'gd-note gd-hintrow',text:'助理只會把引導入口填好，等你確認；不會自動開始訓練。'}));
+  body.appendChild(h('div',{'class':'gd-arow'},[h('span',{'class':'gd-alab',text:'資料'}),h('div',{'class':'gd-actl'},[pick,h('span',{'class':'gd-or',text:'或'}),pickDir])]));
   /* 貼資料夾路徑（桌面版）：只讀已授權的資料夾；讀到的檔案走跟選檔案一樣的路徑 */
-  var pathBox=h('input',{type:'text',id:'gdAIPath',placeholder:'貼上資料夾路徑，例如 C:\\資料\\my_data','aria-label':'資料夾路徑',style:'width:60%'});
+  var pathBox=h('input',{type:'text',id:'gdAIPath',placeholder:'貼上資料夾路徑，例如 C:\\資料\\my_data','aria-label':'資料夾路徑',});
   var pathBtn=h('button',{type:'button',id:'gdAIPathGo',text:'讀取這個資料夾',onclick:function(){readPath()}});
-  body.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'或貼路徑：'}),pathBox,pathBtn]));
-  body.appendChild(h('div',{'class':'gd-line'},[h('span',{text:'送出方式：'}),h('label',{'for':'gdAIOff'},[rOff,h('span',{text:' 離線（資料不離開本機）'})]),h('label',{'for':'gdAIOn'},[rOn,h('span',{text:' 線上（送給線上 AI）'})])]));
-  body.appendChild(rep);body.appendChild(prev);body.appendChild(consentRow);body.appendChild(txt);body.appendChild(sendBtn);
-  body.appendChild(h('div',{},[okBtn,noBtn]));body.appendChild(log);
+  body.appendChild(h('div',{'class':'gd-arow'},[h('span',{'class':'gd-alab',text:'或貼路徑'}),h('div',{'class':'gd-actl'},[pathBox,pathBtn])]));
+  body.appendChild(h('div',{'class':'gd-arow'},[h('span',{'class':'gd-alab',text:'送出方式'}),h('div',{'class':'gd-seg',role:'radiogroup','aria-label':'送出方式'},[h('label',{'for':'gdAIOff'},[rOff,h('span',{text:'離線（資料不離開本機）'})]),h('label',{'for':'gdAIOn'},[rOn,h('span',{text:'線上（送給線上 AI）'})])])]));
+  body.appendChild(rep);body.appendChild(prev);body.appendChild(consentRow);
+  body.appendChild(h('div',{'class':'gd-arow gd-atop'},[h('span',{'class':'gd-alab',text:'你想做什麼'}),txt]));
+  body.appendChild(h('div',{'class':'gd-sendrow'},[sendBtn,okBtn,noBtn]));body.appendChild(log);
   function say(t){log.appendChild(h('div',{text:String(t)}));while(log.childNodes.length>14)log.removeChild(log.firstChild)}
   function setButtons(on){okBtn.style.display=on?'':'none';noBtn.style.display=on?'':'none'}
   /* 逐字預覽：CA.outboundFor 算出的每一段提示就是實際會送出的字串（同一套流程，只是不送）。送出時每一次都要與預覽逐字相同，不同就取消。 */
