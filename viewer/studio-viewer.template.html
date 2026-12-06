@@ -43,11 +43,14 @@ button.pri{background:var(--ac);border-color:var(--ac);color:#fff}button.dng{col
 .gd-card:hover{border-color:var(--ac)}.gd-card.sel{border-color:var(--ac);box-shadow:inset 0 0 0 1px var(--ac);background:var(--hl)}.gd-card.off{opacity:.55;cursor:not-allowed}
 .gd-card .t{display:block;font-weight:600;font-size:14px;color:var(--fg)}.gd-card .d{display:block;color:var(--mut);font-size:12px;margin-top:2px}.gd-card input{margin-right:6px}
 .gd-card:focus-visible,.gd-card:focus-within{outline:2px solid var(--ac);outline-offset:1px}
-.gd-pv{background:var(--sf);border:1px solid var(--bd);border-radius:6px;padding:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;margin:4px 0}
+.gd-pv{background:var(--sf);border:1px solid var(--bd);border-radius:6px;padding:8px;font-size:12px;font-family:inherit;white-space:pre-wrap;word-break:break-all;margin:4px 0}
 .gd-lab{color:var(--mut)}.gd-cnt{text-decoration:underline;text-decoration-color:var(--ac);text-decoration-thickness:2px;text-underline-offset:3px}
 .gd-sum{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0}.gd-sum .badge{font-size:12px}
 .gd-nav{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.gd-nav button{padding:4px 14px}
 .gd-line{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:4px 0;color:var(--fg);font-size:13px}.gd-adv{margin:8px 0}.gd-adv summary{cursor:pointer;color:var(--mut)}
+.gd textarea{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--bd);border-radius:5px;padding:4px 8px;width:100%;resize:vertical;display:block;margin:4px 0}
+.gd-line label{display:inline-flex;align-items:center;gap:4px;margin:0;color:var(--fg);font-size:13px}.gd-line>input[type=text]{flex:1 1 200px;width:auto;min-width:0}
+button.gd-q{border:0;background:none;padding:0;text-align:left}
 .gd-err{color:var(--er);font-size:12px;margin:4px 0}.gd-status{margin-top:6px;font-size:13px;white-space:pre-wrap}.gd-svg{width:100%;max-width:420px;height:100px;border:1px solid var(--bd);border-radius:6px;background:var(--sf)}
 table{border-collapse:collapse;width:100%;font-size:12px}td,th{border:1px solid var(--bd);padding:3px 6px;text-align:left}th{background:var(--sf)}
 pre{background:var(--sf);border:1px solid var(--bd);border-radius:5px;padding:6px;overflow:auto;max-height:200px;margin:4px 0;font-size:12px}
@@ -1334,7 +1337,7 @@ function homeHint(){var el=$('#gdHint');if(!el)return;var bad=MT_MISSING||!MTYPE
 function assistantPanel(){
   var TITLE='AI 助理（說你要什麼，我幫你填引導入口）';
   var box=h('div',{'class':'gd gd-ai',id:'gdAI'});
-  var tog=h('button',{type:'button',id:'gdAIToggle','aria-expanded':'false','aria-controls':'gdAIBody',text:TITLE+' ▸'});
+  var tog=h('button',{type:'button',id:'gdAIToggle','class':'gd-q','aria-expanded':'false','aria-controls':'gdAIBody',text:TITLE+' ▸'});
   var body=h('div',{id:'gdAIBody',style:'display:none'});
   box.appendChild(tog);box.appendChild(body);
   tog.onclick=function(){var open=body.style.display==='none';body.style.display=open?'':'none';tog.setAttribute('aria-expanded',String(open));tog.textContent=TITLE+(open?' ▾':' ▸')};
@@ -1345,7 +1348,7 @@ function assistantPanel(){
   var pickDir=h('input',{type:'file',webkitdirectory:true,id:'gdAIDir','aria-label':'選擇資料夾'});
   var rOff=h('input',{type:'radio',name:'gdAIMode',id:'gdAIOff',value:'offline'});rOff.checked=true;
   var rOn=h('input',{type:'radio',name:'gdAIMode',id:'gdAIOn',value:'online'});
-  var prev=h('pre',{id:'gdAIPreview',style:'display:none;white-space:pre-wrap;font-size:12px;max-height:160px;overflow:auto;border:1px solid #888;padding:6px'});
+  var prev=h('pre',{id:'gdAIPreview','class':'gd-pv',style:'display:none;max-height:160px;overflow:auto'});
   var consent=h('input',{type:'checkbox',id:'gdAIConsent'});
   var consentRow=h('label',{id:'gdAIConsentRow',style:'display:none'},[consent,h('span',{text:' 同意送出上面「將送出的內容」（只送這些）'})]);
   var txt=h('textarea',{id:'gdAIText',rows:'4','aria-label':'你想做什麼',placeholder:'例如：我有這個資料，我希望拿來訓練，幫我達成'});
